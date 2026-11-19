@@ -116,9 +116,14 @@ class User extends Authenticatable
      */
     public static function findByEmailOrCedula($identifier)
     {
-        return static::where(function ($query) use ($identifier) {
+        $identifier = trim((string) $identifier);
+
+        // Las cédulas se guardan sin guiones; el integrante puede escribirla con o sin ellos.
+        $cedula = preg_match('/^[\d\s-]+$/', $identifier) ? preg_replace('/\D/', '', $identifier) : $identifier;
+
+        return static::where(function ($query) use ($identifier, $cedula) {
             $query->where('email', $identifier)
-                ->orWhere('cedula', $identifier);
+                ->orWhere('cedula', $cedula);
         })->first();
     }
 

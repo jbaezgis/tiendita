@@ -1,534 +1,441 @@
 <?php
 
 use App\Models\Order;
+use App\Models\OrderEvent;
+use App\Services\Orders\OrderPlacement;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Flux\Flux;
 use Livewire\Attributes\Layout;
 use Livewire\Volt\Component;
-use Flux\Flux;
-use Barryvdh\DomPDF\Facade\Pdf;
 
+/**
+ * Detalle de un pedido: revisión y aprobación (con ajuste de cantidades), preparación, entrega,
+ * rechazo, cancelación, historial y notas internas.
+ */
 new #[Layout('components.layouts.app')] class extends Component {
     public Order $order;
-    
-    // Modal states
-    public $showApprovalModal = false;
-    public $showRejectionModal = false;
-    public $rejectionReason = '';
 
-    public function mount($id)
+    /** @var array<int, int> item_id => cantidad a aprobar */
+    public array $approvedQuantities = [];
+
+    public string $approvalNote = '';
+
+    public string $rejectionReason = '';
+
+    public string $cancellationReason = '';
+
+    public string $invoiceReference = '';
+
+    public string $adminNote = '';
+
+    public function mount(int $id): void
     {
-        $this->order = Order::with(['employee', 'category', 'items.product', 'approver', 'rejector', 'creator'])
-            ->findOrFail($id);
+        $this->order = Order::findOrFail($id);
+        $this->invoiceReference = (string) $this->order->invoice_reference;
+    }
+
+    public function openApproval(): void
+    {
+        $this->approvedQuantities = $this->order->items
+            ->mapWithKeys(fn ($item) => [$item->id => min($item->quantity, $item->product?->track_inventory ? max(0, $item->product->stock) : $item->quantity)])
+            ->all();
+        $this->approvalNote = '';
+        Flux::modal('approve-order')->show();
+    }
+
+    public function approve(): void
+    {
+        $this->validate([
+            'approvedQuantities.*' => 'required|integer|min:0',
+            'approvalNote' => 'nullable|string|max:500',
+        ]);
+
+        if (array_sum($this->approvedQuantities) === 0) {
+            $this->addError('approvedQuantities', 'Aprueba al menos una unidad o rechaza el pedido.');
+
+            return;
+        }
+
+        $this->run(fn () => $this->order->approve(auth()->user(), $this->approvedQuantities, $this->approvalNote ?: null), 'Pedido aprobado.');
+        Flux::modal('approve-order')->close();
+    }
+
+    public function reject(): void
+    {
+        $this->validate(['rejectionReason' => 'required|string|min:5|max:500'], [
+            'rejectionReason.required' => 'Indica el motivo; el integrante lo verá en Mis Pedidos.',
+            'rejectionReason.min' => 'Describe un poco más el motivo.',
+        ]);
+
+        $this->run(fn () => $this->order->reject(auth()->user(), $this->rejectionReason), 'Pedido rechazado.');
+        Flux::modal('reject-order')->close();
+    }
+
+    public function markReady(): void
+    {
+        $this->run(fn () => $this->order->markReady(auth()->user()), 'Pedido listo para entregar.');
+    }
+
+    public function deliver(): void
+    {
+        $this->validate(['invoiceReference' => 'nullable|string|max:50']);
+
+        $this->run(fn () => $this->order->deliver(auth()->user(), $this->invoiceReference ?: null), 'Pedido entregado.');
+        Flux::modal('deliver-order')->close();
+    }
+
+    public function cancel(): void
+    {
+        $this->validate(['cancellationReason' => 'required|string|min:5|max:500'], [
+            'cancellationReason.required' => 'Indica el motivo de la cancelación.',
+        ]);
+
+        $this->run(fn () => $this->order->cancel(auth()->user(), $this->cancellationReason), 'Pedido cancelado.');
+        Flux::modal('cancel-order')->close();
+    }
+
+    public function saveInvoiceReference(): void
+    {
+        $this->validate(['invoiceReference' => 'nullable|string|max:50']);
+        $this->order->update(['invoice_reference' => $this->invoiceReference ?: null]);
+        Flux::toast(variant: 'success', text: 'Referencia de factura guardada.');
+    }
+
+    public function addNote(): void
+    {
+        $this->validate(['adminNote' => 'required|string|max:1000']);
+        $this->order->recordEvent('note', auth()->user(), $this->adminNote);
+        $this->adminNote = '';
+    }
+
+    private function run(callable $action, string $message): void
+    {
+        try {
+            $action();
+            Flux::toast(variant: 'success', text: $message);
+        } catch (InvalidArgumentException $exception) {
+            Flux::toast(variant: 'danger', heading: 'No se pudo actualizar', text: $exception->getMessage());
+        }
+
+        $this->order->refresh();
     }
 
     public function exportPdf()
     {
-        $order = $this->order->load(['employee', 'category', 'items.product', 'approver', 'rejector', 'creator']);
-        
-        // Convertir logo a base64
-        $logoPath = public_path('images/logo.png');
-        $logoBase64 = null;
-        if (file_exists($logoPath)) {
-            $logoBase64 = 'data:image/png;base64,' . base64_encode(file_get_contents($logoPath));
-        }
-        
-        // Calcular número total de páginas basado en el contenido
-        $totalPages = 1; // Página principal siempre existe
-        
-        // Si hay información de aprobación, se agrega una página adicional
-        if ($order->approver) {
-            $totalPages++;
-        }
-        
-        // Si hay muchas notas o el pedido es muy largo, podría necesitar más páginas
-        // Por ahora mantenemos la lógica simple, pero se puede expandir
-        
-        // Calcular número total de páginas basado en el contenido
-        $totalPages = 1; // Página principal siempre existe
-        
-        // Si hay información de aprobación, se agrega una página adicional
-        if ($order->approver) {
-            $totalPages++;
-        }
-        
-        $pdf = Pdf::loadView('pdf.order', compact('order', 'logoBase64', 'totalPages'));
-        $pdf->getDomPDF()->set_option('enable_php', true);
-        $pdf->getDomPDF()->set_option('isPhpEnabled', true);
-        
-        return response()->streamDownload(
-            function () use ($pdf) {
-                echo $pdf->output();
-            },
-            'pedido-' . $order->order_number . '.pdf',
-            ['Content-Type' => 'application/pdf']
-        );
+        $order = $this->order->load(['employee.company', 'items.product']);
+        $logoPath = public_path('images/logo-tiendita.png');
+        $logoBase64 = file_exists($logoPath) ? 'data:image/png;base64,'.base64_encode(file_get_contents($logoPath)) : null;
+
+        $pdf = Pdf::loadView('pdf.order', compact('order', 'logoBase64'));
+
+        return response()->streamDownload(fn () => print ($pdf->output()), "pedido-{$order->order_number}.pdf", ['Content-Type' => 'application/pdf']);
     }
 
-    public function openApprovalModal()
+    public function with(): array
     {
-        $this->showApprovalModal = true;
-    }
+        $this->order->load(['employee.company', 'employee.category', 'items.product.media', 'events.user', 'approver', 'rejector', 'deliverer', 'creator']);
 
-    public function closeApprovalModal()
-    {
-        $this->showApprovalModal = false;
-    }
+        $employee = $this->order->employee;
 
-    public function openRejectionModal()
-    {
-        $this->rejectionReason = '';
-        $this->showRejectionModal = true;
-    }
-
-    public function closeRejectionModal()
-    {
-        $this->showRejectionModal = false;
-        $this->rejectionReason = '';
-    }
-
-    public function approveOrder()
-    {
-        if (!$this->order->canBeApproved()) {
-            Flux::toast(
-                heading: 'Error',
-                text: 'No se puede aprobar este pedido',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        $this->order->approve(auth()->user());
-        $this->order = $this->order->fresh(['employee', 'category', 'items.product', 'approver', 'rejector', 'creator']);
-
-        Flux::toast(
-            heading: 'Pedido aprobado',
-            text: 'El pedido ha sido aprobado exitosamente',
-            variant: 'success',
-            position: 'top-right'
-        );
-
-        $this->closeApprovalModal();
-    }
-
-    public function rejectOrder()
-    {
-        $this->validate([
-            'rejectionReason' => 'required|string|min:10',
-        ], [
-            'rejectionReason.required' => 'La razón del rechazo es obligatoria',
-            'rejectionReason.min' => 'La razón debe tener al menos 10 caracteres',
-        ]);
-
-        if (!$this->order->canBeRejected()) {
-            Flux::toast(
-                heading: 'Error',
-                text: 'No se puede rechazar este pedido',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        $this->order->reject(auth()->user(), $this->rejectionReason);
-        $this->order = $this->order->fresh(['employee', 'category', 'items.product', 'approver', 'rejector', 'creator']);
-
-        Flux::toast(
-            heading: 'Pedido rechazado',
-            text: 'El pedido ha sido rechazado',
-            variant: 'success',
-            position: 'top-right'
-        );
-
-        $this->closeRejectionModal();
-    }
-
-    public function deliverOrder()
-    {
-        if (!$this->order->canBeDelivered()) {
-            Flux::toast(
-                heading: 'Error',
-                text: 'No se puede marcar como entregado este pedido',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        $this->order->deliver();
-        $this->order = $this->order->fresh(['employee', 'category', 'items.product', 'approver', 'rejector', 'creator']);
-
-        Flux::toast(
-            heading: 'Pedido entregado',
-            text: 'El pedido ha sido marcado como entregado',
-            variant: 'success',
-            position: 'top-right'
-        );
+        return [
+            'statusOptions' => Order::getStatusOptions(),
+            'eventTypes' => OrderEvent::types(),
+            'purchaseLimit' => $employee ? app(OrderPlacement::class)->purchaseCategory($employee)?->purchase_limit : null,
+            'employeeStats' => $employee ? [
+                'orders' => $employee->orders()->sold()->count(),
+                'spent' => (float) $employee->orders()->sold()->sum('total'),
+            ] : null,
+        ];
     }
 }; ?>
 
-<div>
-    <div class="md:flex md:justify-between items-center">
-        <div class="">
-            <flux:heading size="xl">Detalle del Pedido {{ $order->order_number }}</flux:heading>
-            <flux:subheading>Información completa del pedido</flux:subheading>
+<div class="max-w-6xl">
+    <div class="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+            <flux:breadcrumbs class="mb-2">
+                <flux:breadcrumbs.item :href="route('orders.index')" wire:navigate>Pedidos</flux:breadcrumbs.item>
+                <flux:breadcrumbs.item>{{ $order->order_number }}</flux:breadcrumbs.item>
+            </flux:breadcrumbs>
+            <div class="flex flex-wrap items-center gap-3">
+                <flux:heading size="xl" level="1">Pedido {{ $order->order_number }}</flux:heading>
+                <flux:badge :color="$order->getStatusColor()">{{ $order->getStatusText() }}</flux:badge>
+            </div>
+            <flux:text class="mt-1">
+                Creado el {{ $order->created_at->format('d/m/Y \a \l\a\s h:i A') }}
+                @if($order->creator && $order->creator->id !== $order->employee?->user?->id)
+                    por {{ $order->creator->name }}
+                @endif
+            </flux:text>
         </div>
-        <div class="flex gap-2">
-            <flux:button icon="document-arrow-down" wire:click="exportPdf" variant="outline" size="sm">
-                Exportar PDF
-            </flux:button>
-            <flux:button icon="arrow-left" href="{{ route('orders.index') }}" variant="ghost" size="sm">
-                Volver a Pedidos
-            </flux:button>
+
+        <div class="flex flex-wrap gap-2">
+            <flux:button icon="document-arrow-down" wire:click="exportPdf">PDF</flux:button>
+
+            @if($order->canBeCancelled())
+                <flux:modal.trigger name="cancel-order">
+                    <flux:button variant="ghost" icon="no-symbol">Cancelar</flux:button>
+                </flux:modal.trigger>
+            @endif
+
+            @if($order->canBeRejected())
+                <flux:modal.trigger name="reject-order">
+                    <flux:button variant="danger" icon="x-mark">Rechazar</flux:button>
+                </flux:modal.trigger>
+            @endif
+
+            @if($order->canBeApproved())
+                <flux:button variant="primary" icon="check" wire:click="openApproval">Revisar y aprobar</flux:button>
+            @elseif($order->canBeMarkedReady())
+                <flux:button variant="primary" icon="archive-box" wire:click="markReady">Marcar listo para entregar</flux:button>
+            @endif
+
+            @if($order->canBeDelivered())
+                <flux:modal.trigger name="deliver-order">
+                    <flux:button :variant="$order->status === 'ready' ? 'primary' : 'filled'" icon="truck">Entregar</flux:button>
+                </flux:modal.trigger>
+            @endif
         </div>
     </div>
 
-    <flux:separator class="mt-4 mb-6"/>
+    @if($order->status === 'rejected')
+        <flux:callout variant="danger" icon="x-circle" class="mb-6" heading="Rechazado por {{ $order->rejector?->name ?? 'un administrador' }}" :text="$order->rejection_reason" />
+    @endif
 
-    <!-- Order Header Info -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-        <flux:card>
-            <div class="flex items-center gap-3">
-                <div class="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.user class="h-6 w-6 text-blue-600" />
+    <div class="grid gap-6 lg:grid-cols-3">
+        <div class="space-y-6 lg:col-span-2">
+            {{-- Productos --}}
+            <flux:card class="p-0">
+                <div class="px-5 pt-4 pb-2">
+                    <flux:heading size="lg">Productos</flux:heading>
                 </div>
-                <div>
-                    <flux:text size="sm" class="text-gray-600">Integrante</flux:text>
-                    <flux:text class="font-bold">{{ $order->employee->name }}</flux:text>
-                    <flux:text size="sm" class="text-gray-500">{{ $order->employee->department }}</flux:text>
-                </div>
-            </div>
-        </flux:card>
+                <flux:table>
+                    <flux:table.columns>
+                        <flux:table.column class="ps-5!">Producto</flux:table.column>
+                        <flux:table.column align="end">Cantidad</flux:table.column>
+                        <flux:table.column align="end">Precio</flux:table.column>
+                        <flux:table.column align="end">ITBIS</flux:table.column>
+                        <flux:table.column align="end" class="pe-5!">Subtotal</flux:table.column>
+                    </flux:table.columns>
+                    <flux:table.rows>
+                        @foreach($order->items as $item)
+                            @php($isCancelledLine = $item->status === 'cancelled' && ! in_array($order->status, ['rejected', 'cancelled']))
+                            <flux:table.row :key="$item->id" :class="$isCancelledLine ? 'opacity-50' : ''">
+                                <flux:table.cell class="ps-5!">
+                                    <div class="flex items-center gap-3">
+                                        <span class="grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg border border-zinc-200 bg-white">
+                                            @if($thumb = $item->product?->mainImageUrl('thumb'))
+                                                <img src="{{ $thumb }}" alt="" class="size-full object-contain" onerror="this.remove()">
+                                            @else
+                                                <flux:icon.photo class="size-4 text-zinc-300" />
+                                            @endif
+                                        </span>
+                                        <span>
+                                            <span @class(['block font-medium', 'line-through' => $isCancelledLine])>{{ $item->displayName() }}</span>
+                                            <span class="text-xs text-zinc-500">
+                                                {{ $item->product?->code }}
+                                                @if($item->product?->track_inventory && $order->status === 'pending')
+                                                    · Existencia: {{ $item->product->stock }}
+                                                @endif
+                                            </span>
+                                        </span>
+                                    </div>
+                                </flux:table.cell>
+                                <flux:table.cell align="end" class="tabular-nums">
+                                    {{ $item->effectiveQuantity() }}
+                                    @if($item->approved_quantity !== null && $item->approved_quantity !== $item->quantity)
+                                        <span class="block text-xs text-amber-600">pidió {{ $item->quantity }}</span>
+                                    @endif
+                                </flux:table.cell>
+                                <flux:table.cell align="end" class="tabular-nums">RD$ {{ number_format($item->price, 2) }}</flux:table.cell>
+                                <flux:table.cell align="end" class="tabular-nums text-zinc-500">
+                                    {{ number_format($item->tax_amount, 2) }}
+                                    <span class="block text-xs">{{ $item->tax_type?->label() }}</span>
+                                </flux:table.cell>
+                                <flux:table.cell align="end" class="pe-5! font-medium tabular-nums">RD$ {{ number_format($item->subtotal, 2) }}</flux:table.cell>
+                            </flux:table.row>
+                        @endforeach
+                    </flux:table.rows>
+                </flux:table>
 
-        <flux:card>
-            <div class="flex items-center gap-3">
-                <div class="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.currency-dollar class="h-6 w-6 text-green-600" />
-                </div>
-                <div>
-                    <flux:text size="sm" class="text-gray-600">Total del Pedido</flux:text>
-                    <flux:text class="font-bold text-2xl">${{ number_format($order->total, 2) }}</flux:text>
-                    <flux:text size="sm" class="text-gray-500">{{ $order->items->count() }} productos</flux:text>
-                </div>
-            </div>
-        </flux:card>
-
-        <flux:card>
-            <div class="flex items-center gap-3">
-                <div class="w-12 h-12 bg-yellow-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.clock class="h-6 w-6 text-yellow-600" />
-                </div>
-                <div>
-                    <flux:text size="sm" class="text-gray-600">Estado</flux:text>
-                    <flux:badge :color="$order->getStatusColor()" size="lg">
-                        {{ $order::getStatusOptions()[$order->status] }}
-                    </flux:badge>
-                    {{-- <flux:text size="sm" class="text-gray-500">{{ $order->created_at->format('d/m/Y') }}</flux:text> --}}
-                </div>
-            </div>
-        </flux:card>
-    </div>
-
-    <!-- Order Details -->
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <!-- Main Content -->
-        <div class="lg:col-span-2 space-y-6">
-            <!-- Order Items -->
-            <flux:card>
-                <div class="flex items-center justify-between mb-4">
-                    <flux:heading size="lg">Productos del Pedido</flux:heading>
-                    <flux:text size="sm" class="text-gray-500">{{ $order->getTotalQuantity() }} unidades</flux:text>
-                </div>
-                
-                <div class="border border-gray-200 rounded-lg overflow-hidden">
-                    <table class="min-w-full divide-y divide-gray-200">
-                        <thead class="bg-gray-50">
-                            <tr>
-                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Producto</th>
-                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Cantidad</th>
-                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Precio Unit.</th>
-                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Subtotal</th>
-                                {{-- <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Estado</th> --}}
-                            </tr>
-                        </thead>
-                        <tbody class="bg-white divide-y divide-gray-200">
-                            @foreach($order->items as $item)
-                                <tr>
-                                    <td class="px-4 py-4">
-                                        <div class="flex items-center gap-3">
-                                            <div class="w-10 h-10 bg-gray-100 rounded-lg flex items-center justify-center">
-                                                <flux:icon.cube class="h-5 w-5 text-gray-600" />
-                                            </div>
-                                            <div>
-                                                <flux:text class="font-medium">{{ $item->product->description }}</flux:text>
-                                                <flux:text size="sm" class="text-gray-500">{{ $item->product->code }}</flux:text>
-                                            </div>
-                                        </div>
-                                    </td>
-                                    <td class="px-4 py-4">
-                                        <div class="flex items-center gap-2">
-                                            <flux:icon.cube-transparent class="h-4 w-4 text-gray-500" />
-                                            <flux:text>{{ $item->quantity }}</flux:text>
-                                        </div>
-                                    </td>
-                                    <td class="px-4 py-4">
-                                        <flux:text>${{ number_format($item->price, 2) }}</flux:text>
-                                    </td>
-                                    <td class="px-4 py-4">
-                                        <flux:text class="font-medium">${{ number_format($item->subtotal, 2) }}</flux:text>
-                                    </td>
-                                    {{-- <td class="px-4 py-4">
-                                        <flux:badge :color="$item->getStatusColor()" size="sm">
-                                            {{ ucfirst($item->status) }}
-                                        </flux:badge> --}}
-                                    </td>
-                                </tr>
-                            @endforeach
-                        </tbody>
-                        <tfoot class="bg-gray-50">
-                            <tr>
-                                <td colspan="3" class="px-4 py-3 text-right font-medium">Total:</td>
-                                <td class="px-4 py-3 font-bold text-lg">${{ number_format($order->total, 2) }}</td>
-                                <td></td>
-                            </tr>
-                        </tfoot>
-                    </table>
-                </div>
-            </flux:card>
-
-            <!-- Notes -->
-            @if($order->notes)
-                <flux:card>
-                    <flux:heading size="lg" class="mb-4">Notas del Pedido</flux:heading>
-                    <div class="p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
-                        <flux:text>{{ $order->notes }}</flux:text>
-                    </div>
-                </flux:card>
-            @endif
-
-            <!-- Rejection Reason -->
-            @if($order->status === 'rejected' && $order->rejection_reason)
-                <flux:card>
-                    <flux:heading size="lg" class="mb-4">Razón del Rechazo</flux:heading>
-                    <div class="p-4 bg-red-50 border border-red-200 rounded-lg">
-                        <flux:text>{{ $order->rejection_reason }}</flux:text>
-                    </div>
-                </flux:card>
-            @endif
-        </div>
-
-        <!-- Sidebar -->
-        <div class="space-y-6">
-            <!-- Order Info -->
-            <flux:card>
-                <flux:heading size="lg" class="mb-4">Información del Pedido</flux:heading>
-                
-                <div class="space-y-4">
-                    <div class="flex justify-between">
-                        <flux:text class="text-gray-600">Número:</flux:text>
-                        <flux:text class="font-medium">{{ $order->order_number }}</flux:text>
-                    </div>
-                    
-                    <div class="flex justify-between">
-                        <flux:text class="text-gray-600">Fecha:</flux:text>
-                        <flux:text class="font-medium">{{ $order->order_date->format('d/m/Y') }}</flux:text>
-                    </div>
-                    
-                    {{-- <div class="flex justify-between">
-                        <flux:text class="text-gray-600">Prioridad:</flux:text>
-                        <flux:badge :color="$order->getPriorityColor()" size="sm">
-                            {{ $order::getPriorityOptions()[$order->priority] }}
-                        </flux:badge>
-                    </div> --}}
-                    
-                    @if($order->category)
-                        <div class="flex justify-between">
-                            <flux:text class="text-gray-600">Categoría:</flux:text>
-                            <flux:text class="font-medium">RD$ {{ number_format($order->category->salary_from, 2) }} - RD$ {{ number_format($order->category->salary_to, 2) }}</flux:text>
+                <dl class="ms-auto max-w-xs space-y-1 px-5 py-4 text-sm">
+                    <div class="flex justify-between"><dt class="text-zinc-500">Subtotal (base)</dt><dd class="tabular-nums">RD$ {{ number_format($order->subtotal, 2) }}</dd></div>
+                    <div class="flex justify-between"><dt class="text-zinc-500">ITBIS</dt><dd class="tabular-nums">RD$ {{ number_format($order->tax_total, 2) }}</dd></div>
+                    <div class="flex justify-between border-t border-zinc-200 pt-2 text-base font-semibold dark:border-zinc-700"><dt>Total</dt><dd class="tabular-nums">RD$ {{ number_format($order->total, 2) }}</dd></div>
+                    @if($order->cost_total !== null)
+                        <div class="flex justify-between text-xs text-zinc-500">
+                            <dt>Costo · margen</dt>
+                            <dd class="tabular-nums">
+                                RD$ {{ number_format($order->cost_total, 2) }} ·
+                                {{ (float) $order->subtotal > 0 ? round(((float) $order->subtotal - (float) $order->cost_total) / (float) $order->subtotal * 100, 1) : 0 }}%
+                            </dd>
                         </div>
-                        
-                        <div class="flex justify-between">
-                            <flux:text class="text-gray-600">Límite de compra:</flux:text>
-                            <flux:text class="font-medium">${{ number_format($order->category->purchase_limit, 2) }}</flux:text>
-                        </div>
-                        
-                        @if(!$order->isWithinPurchaseLimit())
-                            <div class="p-3 bg-orange-50 border border-orange-200 rounded-lg">
-                                <div class="flex items-center gap-2">
-                                    <flux:icon.exclamation-triangle class="h-4 w-4 text-orange-600" />
-                                    <flux:text size="sm" class="text-orange-800">
-                                        Este pedido excede el límite de compra
-                                    </flux:text>
-                                </div>
-                            </div>
-                        @endif
                     @endif
-                </div>
+                </dl>
             </flux:card>
 
-            <!-- Approval Info -->
-            @if($order->approver)
-                <flux:card>
-                    <flux:heading size="lg" class="mb-4">Información de Aprobación</flux:heading>
-                    
-                    <div class="space-y-4">
-                        <div class="flex justify-between">
-                            <flux:text class="text-gray-600">Aprobado por:</flux:text>
-                            <flux:text class="font-medium">{{ $order->approver->name }}</flux:text>
-                        </div>
-                        
-                        <div class="flex justify-between">
-                            <flux:text class="text-gray-600">Fecha de aprobación:</flux:text>
-                            <flux:text class="font-medium">{{ $order->approved_at->format('d/m/Y H:i') }}</flux:text>
-                        </div>
-                    </div>
-                </flux:card>
+            @if($order->notes)
+                <flux:callout icon="chat-bubble-left" heading="Notas del integrante" :text="$order->notes" />
             @endif
 
-            <!-- Rejection Info -->
-            @if($order->rejector)
-                <flux:card>
-                    <flux:heading size="lg" class="mb-4">Información de Rechazo</flux:heading>
-                    
-                    <div class="space-y-4">
-                        <div class="flex justify-between">
-                            <flux:text class="text-gray-600">Rechazado por:</flux:text>
-                            <flux:text class="font-medium">{{ $order->rejector->name }}</flux:text>
-                        </div>
-                        
-                        <div class="flex justify-between">
-                            <flux:text class="text-gray-600">Fecha de rechazo:</flux:text>
-                            <flux:text class="font-medium">{{ $order->rejected_at->format('d/m/Y H:i') }}</flux:text>
-                        </div>
-                    </div>
-                </flux:card>
-            @endif
+            {{-- Historial --}}
+            <flux:card class="space-y-5">
+                <flux:heading size="lg">Historial</flux:heading>
 
-            <!-- Creator Info -->
-            <flux:card>
-                <flux:heading size="lg" class="mb-4">Información de Creación</flux:heading>
-                
-                <div class="space-y-4">
-                    <div class="flex justify-between">
-                        <flux:text class="text-gray-600">Creado por:</flux:text>
-                        <flux:text class="font-medium">{{ $order->creator->name }}</flux:text>
-                    </div>
-                    
-                    <div class="flex justify-between">
-                        <flux:text class="text-gray-600">Fecha de creación:</flux:text>
-                        <flux:text class="font-medium">{{ $order->created_at->format('d/m/Y H:i') }}</flux:text>
+                <flux:timeline>
+                    @foreach($order->events as $event)
+                        @php($meta = $event->meta())
+                        <flux:timeline.item status="complete">
+                            <flux:timeline.indicator :color="$meta['color'] === 'zinc' ? null : $meta['color']">
+                                <flux:icon :icon="$meta['icon']" variant="micro" />
+                            </flux:timeline.indicator>
+                            <flux:timeline.content>
+                                <flux:heading>{{ $meta['label'] }}</flux:heading>
+                                <flux:text size="sm">{{ $event->user?->name ?? 'Sistema' }} · {{ $event->created_at?->format('d/m/Y h:i A') }}</flux:text>
+                                @if($event->note)
+                                    <flux:text class="mt-1 text-zinc-700 dark:text-zinc-300">{{ $event->note }}</flux:text>
+                                @endif
+                            </flux:timeline.content>
+                        </flux:timeline.item>
+                    @endforeach
+                </flux:timeline>
+
+                <form wire:submit="addNote" class="flex gap-2">
+                    <flux:input wire:model="adminNote" placeholder="Agregar una nota interna al historial" class="flex-1" />
+                    <flux:button type="submit" icon="plus">Nota</flux:button>
+                </form>
+            </flux:card>
+        </div>
+
+        <div class="space-y-6">
+            {{-- Integrante --}}
+            <flux:card class="space-y-3">
+                <flux:heading size="lg">Integrante</flux:heading>
+                <div class="flex items-center gap-3">
+                    <flux:avatar :initials="\Illuminate\Support\Str::of($order->employee?->name)->explode(' ')->take(2)->map(fn ($part) => mb_substr($part, 0, 1))->implode('')" />
+                    <div>
+                        <p class="font-medium">{{ $order->employee?->name }}</p>
+                        <p class="text-xs text-zinc-500">{{ $order->employee?->position }}</p>
                     </div>
                 </div>
+                <dl class="space-y-1.5 text-sm">
+                    <div class="flex justify-between gap-3"><dt class="text-zinc-500">Código</dt><dd>{{ $order->employee?->code }}</dd></div>
+                    <div class="flex justify-between gap-3"><dt class="text-zinc-500">Cédula</dt><dd>{{ $order->employee?->cedula }}</dd></div>
+                    <div class="flex justify-between gap-3"><dt class="text-zinc-500">Empresa</dt><dd class="text-end">{{ $order->employee?->company?->name }}</dd></div>
+                    <div class="flex justify-between gap-3"><dt class="text-zinc-500">Departamento</dt><dd class="text-end">{{ $order->employee?->department }}</dd></div>
+                    @if($purchaseLimit)
+                        <div class="flex justify-between gap-3">
+                            <dt class="text-zinc-500">Límite de compra</dt>
+                            <dd @class(['font-medium', 'text-red-600' => (float) $order->total > (float) $purchaseLimit])>RD$ {{ number_format($purchaseLimit, 2) }}</dd>
+                        </div>
+                    @endif
+                    @if($employeeStats)
+                        <div class="flex justify-between gap-3"><dt class="text-zinc-500">Compras históricas</dt><dd>{{ $employeeStats['orders'] }} · RD$ {{ number_format($employeeStats['spent'], 0) }}</dd></div>
+                    @endif
+                </dl>
             </flux:card>
 
-            <!-- Actions -->
-            @if($order->canBeApproved() || $order->canBeRejected() || $order->canBeDelivered())
-                <flux:card>
-                    <flux:heading size="lg" class="mb-4">Acciones</flux:heading>
-                    
-                    <div class="space-y-2">
-                        @if($order->canBeApproved())
-                            <flux:button variant="primary" class="w-full" icon="check" wire:click="openApprovalModal">
-                                Aprobar Pedido
-                            </flux:button>
-                        @endif
-                        
-                        @if($order->canBeRejected())
-                            <flux:button variant="danger" class="w-full" icon="x-mark" wire:click="openRejectionModal">
-                                Rechazar Pedido
-                            </flux:button>
-                        @endif
-                        
-                        @if($order->canBeDelivered())
-                            <flux:button variant="outline" class="w-full" icon="truck" wire:click="deliverOrder">
-                                Marcar como Entregado
-                            </flux:button>
-                        @endif
+            {{-- Pago --}}
+            <flux:card class="space-y-3">
+                <flux:heading size="lg">Pago por nómina</flux:heading>
+                <dl class="space-y-1.5 text-sm">
+                    <div class="flex justify-between gap-3">
+                        <dt class="text-zinc-500">Cuotas</dt>
+                        <dd>{{ $order->installments }} × RD$ {{ number_format($order->installmentAmount(), 2) }}</dd>
                     </div>
-                </flux:card>
-            @endif
+                    <div class="flex justify-between gap-3">
+                        <dt class="text-zinc-500">Autorización</dt>
+                        <dd>{{ $order->payroll_authorized_at?->format('d/m/Y h:i A') ?? 'No registrada' }}</dd>
+                    </div>
+                    <div class="flex justify-between gap-3">
+                        <dt class="text-zinc-500">Enviado a nómina</dt>
+                        <dd>{{ $order->payroll_reported_at?->format('d/m/Y') ?? 'Pendiente' }}</dd>
+                    </div>
+                </dl>
+
+                <form wire:submit="saveInvoiceReference" class="space-y-2">
+                    <flux:input wire:model="invoiceReference" label="Factura o NCF del ERP" placeholder="B0200000123" />
+                    <flux:button type="submit" size="sm">Guardar referencia</flux:button>
+                </form>
+            </flux:card>
         </div>
     </div>
 
-    <!-- Modal de Aprobación -->
-    <flux:modal name="approval-modal" :open="$showApprovalModal" wire:model="showApprovalModal">
-        <div class="space-y-6">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-green-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.check class="h-5 w-5 text-green-600" />
-                </div>
-                <div>
-                    <flux:heading size="lg">Aprobar Pedido</flux:heading>
-                    <flux:subheading>¿Aprobar el pedido {{ $order->order_number }}?</flux:subheading>
-                </div>
+    {{-- Aprobar --}}
+    <flux:modal name="approve-order" class="w-full max-w-2xl">
+        <form wire:submit="approve" class="space-y-5">
+            <div>
+                <flux:heading size="lg">Aprobar pedido {{ $order->order_number }}</flux:heading>
+                <flux:text class="mt-1">Puedes aprobar menos unidades si no hay existencia suficiente. Las líneas en 0 se cancelan y el total se recalcula.</flux:text>
             </div>
 
-            <div class="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                <div class="grid grid-cols-2 gap-4 text-sm">
-                    <div>
-                        <flux:text class="font-medium">Integrante:</flux:text>
-                        <flux:text>{{ $order->employee->name }}</flux:text>
+            <div class="divide-y divide-zinc-100 rounded-xl border border-zinc-200 dark:divide-zinc-700 dark:border-zinc-700">
+                @foreach($order->items as $item)
+                    <div wire:key="approve-{{ $item->id }}" class="flex items-center justify-between gap-4 px-4 py-3">
+                        <div class="min-w-0">
+                            <p class="truncate font-medium">{{ $item->displayName() }}</p>
+                            <p class="text-xs text-zinc-500">
+                                Pidió {{ $item->quantity }} · RD$ {{ number_format($item->price, 2) }} c/u
+                                @if($item->product?->track_inventory)
+                                    · <span @class(['text-red-600 font-medium' => $item->product->stock < $item->quantity])>Existencia {{ $item->product->stock }}</span>
+                                @endif
+                            </p>
+                        </div>
+                        <flux:input type="number" min="0" :max="$item->quantity" wire:model="approvedQuantities.{{ $item->id }}" class="w-24" aria-label="Cantidad a aprobar de {{ $item->displayName() }}" />
                     </div>
-                    <div>
-                        <flux:text class="font-medium">Total:</flux:text>
-                        <flux:text>${{ number_format($order->total, 2) }}</flux:text>
-                    </div>
-                    <div>
-                        <flux:text class="font-medium">Items:</flux:text>
-                        <flux:text>{{ $order->items->count() }} productos</flux:text>
-                    </div>
-                    <div>
-                        <flux:text class="font-medium">Prioridad:</flux:text>
-                        <flux:badge :color="$order->getPriorityColor()" size="sm">
-                            {{ $order::getPriorityOptions()[$order->priority] }}
-                        </flux:badge>
-                    </div>
-                </div>
+                @endforeach
             </div>
+            <flux:error name="approvedQuantities" />
 
-            <div class="flex justify-end gap-3">
-                <flux:button type="button" variant="ghost" wire:click="closeApprovalModal">
-                    Cancelar
-                </flux:button>
-                <flux:button variant="primary" wire:click="approveOrder">
-                    Aprobar Pedido
-                </flux:button>
+            <flux:input wire:model="approvalNote" label="Nota para el historial" placeholder="Opcional" />
+
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">Cancelar</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="primary" icon="check">Aprobar</flux:button>
             </div>
-        </div>
+        </form>
     </flux:modal>
 
-    <!-- Modal de Rechazo -->
-    <flux:modal name="rejection-modal" :open="$showRejectionModal" wire:model="showRejectionModal">
-        <div class="space-y-6">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-red-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.x-mark class="h-5 w-5 text-red-600" />
-                </div>
-                <div>
-                    <flux:heading size="lg">Rechazar Pedido</flux:heading>
-                    <flux:subheading>Rechazar el pedido {{ $order->order_number }}</flux:subheading>
-                </div>
+    {{-- Rechazar --}}
+    <flux:modal name="reject-order" class="w-full max-w-md">
+        <form wire:submit="reject" class="space-y-5">
+            <flux:heading size="lg">Rechazar pedido</flux:heading>
+            <flux:textarea wire:model="rejectionReason" label="Motivo" description="El integrante lo verá en Mis Pedidos." rows="3" required />
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">Volver</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="danger">Rechazar pedido</flux:button>
             </div>
+        </form>
+    </flux:modal>
 
+    {{-- Cancelar --}}
+    <flux:modal name="cancel-order" class="w-full max-w-md">
+        <form wire:submit="cancel" class="space-y-5">
             <div>
-                <flux:textarea 
-                    wire:model="rejectionReason" 
-                    label="Razón del rechazo" 
-                    placeholder="Explica por qué se rechaza este pedido..."
-                    rows="4"
-                />
-                @error('rejectionReason') 
-                    <flux:error>{{ $message }}</flux:error>
-                @enderror
+                <flux:heading size="lg">Cancelar pedido</flux:heading>
+                @if(in_array($order->status, ['approved', 'ready']))
+                    <flux:text class="mt-1">Las unidades aprobadas vuelven al inventario.</flux:text>
+                @endif
             </div>
+            <flux:textarea wire:model="cancellationReason" label="Motivo" rows="2" required />
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">Volver</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="danger">Cancelar pedido</flux:button>
+            </div>
+        </form>
+    </flux:modal>
 
-            <div class="flex justify-end gap-3">
-                <flux:button type="button" variant="ghost" wire:click="closeRejectionModal">
-                    Cancelar
-                </flux:button>
-                <flux:button variant="danger" wire:click="rejectOrder">
-                    Rechazar Pedido
-                </flux:button>
+    {{-- Entregar --}}
+    <flux:modal name="deliver-order" class="w-full max-w-sm">
+        <form wire:submit="deliver" class="space-y-5">
+            <div>
+                <flux:heading size="lg">Entregar pedido</flux:heading>
+                <flux:text class="mt-1">Confirma que {{ $order->employee?->name }} recibió su pedido.</flux:text>
             </div>
-        </div>
+            <flux:input wire:model="invoiceReference" label="Factura o NCF del ERP" placeholder="Opcional" />
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">Volver</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="primary" icon="truck">Confirmar entrega</flux:button>
+            </div>
+        </form>
     </flux:modal>
 </div>

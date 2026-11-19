@@ -6,7 +6,7 @@ use Livewire\Volt\Volt;
 
 Volt::route('/', 'home')->name('home');
 
-Route::middleware(['auth', 'role.redirect'])->group(function () {
+Route::middleware(['auth', 'role.redirect', 'ensure.admin.access'])->group(function () {
     Volt::route('dashboard', 'dashboard')->name('dashboard');
 });
 
@@ -19,11 +19,12 @@ Route::middleware(['auth'])->group(function () {
 
     // Rutas administrativas - solo para Super Admin y Admin
     Route::middleware(['ensure.admin.access'])->group(function () {
-        // Products routes
+        // Catálogo
         Volt::route('products', 'products.index')->name('products.index');
-
-        // Product Categories routes
+        Volt::route('products/create', 'products.form')->name('products.create');
+        Volt::route('products/{product}/edit', 'products.form')->name('products.edit');
         Volt::route('product-categories', 'products.product-categories')->name('product-categories.index');
+        Volt::route('brands', 'products.brands')->name('brands.index');
 
         // Categories routes
         Volt::route('categories', 'categories.index')->name('categories.index');
@@ -46,7 +47,9 @@ Route::middleware(['auth'])->group(function () {
         Volt::route('store-config', 'store-config.index')->name('store-config.index');
 
         // Reports routes
-        Volt::route('reports/products-sales', 'reports.products-sales')->name('reports.products-sales');
+        Volt::route('reports/sales', 'reports.sales')->name('reports.sales');
+        Volt::route('reports/payroll', 'reports.payroll')->name('reports.payroll');
+        Route::redirect('reports/products-sales', 'reports/sales')->name('reports.products-sales');
     });
 
     // Public Orders routes (for employees and supervisors) - con middleware de redirección y verificación

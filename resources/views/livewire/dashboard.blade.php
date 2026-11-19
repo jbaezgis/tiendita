@@ -1,480 +1,191 @@
 <?php
 
 use App\Models\Order;
-use App\Models\OrderItem;
-use App\Models\Employee;
 use App\Models\Product;
-use App\Models\Category;
 use App\Models\StoreConfig;
+use App\Services\Reports\SalesReport;
 use Livewire\Attributes\Layout;
 use Livewire\Volt\Component;
-use Carbon\Carbon;
 
+/**
+ * Inicio del admin: lo que requiere atención hoy, indicadores del mes y tendencia de ventas.
+ */
 new #[Layout('components.layouts.app')] class extends Component {
-    public $selectedPeriod = '30';
-    public $selectedChart = 'orders';
-
-    public function mount()
-    {
-        // Default to last 30 days
-    }
-
-    public function getOrdersDataProperty()
-    {
-        $days = (int) $this->selectedPeriod;
-        $startDate = now()->subDays($days - 1)->startOfDay();
-        
-        $orders = Order::whereBetween('created_at', [$startDate, now()])
-            ->selectRaw('DATE(created_at) as date, COUNT(*) as count, SUM(total) as total_amount')
-            ->groupBy('date')
-            ->orderBy('date')
-            ->get();
-
-        $data = [];
-        for ($i = 0; $i < $days; $i++) {
-            $date = $startDate->copy()->addDays($i);
-            $orderData = $orders->where('date', $date->format('Y-m-d'))->first();
-            
-            $data[] = [
-                'date' => $date->format('Y-m-d'),
-                'orders' => $orderData ? $orderData->count : 0,
-                'amount' => $orderData ? (float) $orderData->total_amount : 0,
-            ];
-        }
-
-        return $data;
-    }
-
-    public function getStatusDataProperty()
-    {
-        $days = (int) $this->selectedPeriod;
-        $startDate = now()->subDays($days - 1)->startOfDay();
-        
-        $orders = Order::whereBetween('created_at', [$startDate, now()])
-            ->selectRaw('status, COUNT(*) as count')
-            ->groupBy('status')
-            ->get();
-
-        $statusOptions = Order::getStatusOptions();
-        $data = [];
-        
-        foreach ($statusOptions as $status => $label) {
-            $count = $orders->where('status', $status)->first()?->count ?? 0;
-            $data[] = [
-                'status' => $label,
-                'count' => $count,
-                'color' => $this->getStatusColor($status),
-            ];
-        }
-
-        return $data;
-    }
-
-    public function getPriorityDataProperty()
-    {
-        $days = (int) $this->selectedPeriod;
-        $startDate = now()->subDays($days - 1)->startOfDay();
-        
-        $orders = Order::whereBetween('created_at', [$startDate, now()])
-            ->selectRaw('priority, COUNT(*) as count')
-            ->groupBy('priority')
-            ->get();
-
-        $priorityOptions = Order::getPriorityOptions();
-        $data = [];
-        
-        foreach ($priorityOptions as $priority => $label) {
-            $count = $orders->where('priority', $priority)->first()?->count ?? 0;
-            $data[] = [
-                'priority' => $label,
-                'count' => $count,
-                'color' => $this->getPriorityColor($priority),
-            ];
-        }
-
-        return $data;
-    }
-
-    public function getTopProductsDataProperty()
-    {
-        $days = (int) $this->selectedPeriod;
-        $startDate = now()->subDays($days - 1)->startOfDay();
-        
-        $products = OrderItem::whereHas('order', function ($query) use ($startDate) {
-            $query->whereBetween('created_at', [$startDate, now()]);
-        })
-        ->with('product')
-        ->selectRaw('product_id, SUM(quantity) as total_quantity, SUM(subtotal) as total_amount')
-        ->groupBy('product_id')
-        ->orderByDesc('total_quantity')
-        ->limit(10)
-        ->get();
-
-        $data = [];
-        foreach ($products as $item) {
-            $data[] = [
-                'product' => $item->product->description,
-                'quantity' => $item->total_quantity,
-                'amount' => (float) $item->total_amount,
-            ];
-        }
-
-        return $data;
-    }
-
-    public function getTopEmployeesDataProperty()
-    {
-        $days = (int) $this->selectedPeriod;
-        $startDate = now()->subDays($days - 1)->startOfDay();
-        
-        $employees = Order::whereBetween('created_at', [$startDate, now()])
-            ->with('employee')
-            ->selectRaw('employee_id, COUNT(*) as order_count, SUM(total) as total_amount')
-            ->groupBy('employee_id')
-            ->orderByDesc('order_count')
-            ->limit(10)
-            ->get();
-
-        $data = [];
-        foreach ($employees as $item) {
-            $data[] = [
-                'employee' => $item->employee->name,
-                'orders' => $item->order_count,
-                'amount' => (float) $item->total_amount,
-            ];
-        }
-
-        return $data;
-    }
-
-    public function getStatsProperty()
-    {
-        $days = (int) $this->selectedPeriod;
-        $startDate = now()->subDays($days - 1)->startOfDay();
-        
-        $totalOrders = Order::whereBetween('created_at', [$startDate, now()])->count();
-        $pendingOrders = Order::whereBetween('created_at', [$startDate, now()])->where('status', 'pending')->count();
-        $totalAmount = Order::whereBetween('created_at', [$startDate, now()])->sum('total');
-        $avgOrderValue = $totalOrders > 0 ? $totalAmount / $totalOrders : 0;
-        
-        $previousStartDate = $startDate->copy()->subDays($days);
-        $previousEndDate = $startDate->copy()->subDay();
-        $previousOrders = Order::whereBetween('created_at', [$previousStartDate, $previousEndDate])->count();
-        $previousAmount = Order::whereBetween('created_at', [$previousStartDate, $previousEndDate])->sum('total');
-        
-        $orderGrowth = $previousOrders > 0 ? (($totalOrders - $previousOrders) / $previousOrders) * 100 : 0;
-        $amountGrowth = $previousAmount > 0 ? (($totalAmount - $previousAmount) / $previousAmount) * 100 : 0;
-
-        return [
-            'total_orders' => $totalOrders,
-            'pending_orders' => $pendingOrders,
-            'total_amount' => $totalAmount,
-            'avg_order_value' => $avgOrderValue,
-            'order_growth' => $orderGrowth,
-            'amount_growth' => $amountGrowth,
-        ];
-    }
-
-    private function getStatusColor($status)
-    {
-        return match($status) {
-            'pending' => 'yellow',
-            'approved' => 'green',
-            'rejected' => 'red',
-            'delivered' => 'blue',
-            'cancelled' => 'gray',
-            default => 'gray',
-        };
-    }
-
-    private function getPriorityColor($priority)
-    {
-        return match($priority) {
-            'low' => 'gray',
-            'medium' => 'blue',
-            'high' => 'orange',
-            'urgent' => 'red',
-            default => 'blue',
-        };
-    }
-
     public function with(): array
     {
-        return [
-            'stats' => $this->stats,
-            'ordersData' => $this->ordersData,
-            'statusData' => $this->statusData,
-            'priorityData' => $this->priorityData,
-            'topProductsData' => $this->topProductsData,
-            'topEmployeesData' => $this->topEmployeesData,
-        ];
-    }
+        $month = new SalesReport(now()->startOfMonth(), now()->endOfDay());
+        $lastMonth = new SalesReport(now()->subMonthNoOverflow()->startOfMonth(), now()->subMonthNoOverflow()->endOfDay());
+        $last30 = new SalesReport(now()->subDays(29)->startOfDay(), now()->endOfDay());
 
-    public function getStoreStatusProperty()
-    {
-        $config = StoreConfig::getCurrentConfig();
+        $openOrders = Order::whereIn('status', ['pending', 'approved', 'ready'])
+            ->selectRaw('status, count(*) as total')
+            ->groupBy('status')
+            ->pluck('total', 'status');
+
         return [
-            'is_open' => StoreConfig::isStoreOpen(),
-            'status' => $config->getStoreStatus(),
-            'season' => $config->current_season,
-            'season_status' => $config->getSeasonStatus(),
+            'storeIsOpen' => StoreConfig::isStoreOpen(),
+            'config' => StoreConfig::getCurrentConfig(),
+            'openOrders' => $openOrders,
+            'payrollPending' => Order::where('status', 'delivered')->whereNull('payroll_reported_at')->count(),
+            'lowStock' => Product::available()->where('track_inventory', true)->whereColumn('stock', '<=', 'min_stock')->orderBy('stock')->limit(6)->get(['id', 'name', 'stock', 'min_stock']),
+            'month' => $month->totals(),
+            'lastMonth' => $lastMonth->totals(),
+            'series' => $last30->series(),
+            'topProducts' => $month->byProduct()->take(5),
+            'recentOrders' => Order::with('employee:id,name')->latest()->limit(6)->get(),
         ];
     }
 }; ?>
 
+@php
+    $change = fn (float $current, float $previous) => $previous > 0 ? round(($current - $previous) / $previous * 100) : null;
+    $kpis = [
+        ['label' => 'Ventas del mes', 'value' => 'RD$ '.number_format($month['total'], 0), 'change' => $change($month['total'], $lastMonth['total'])],
+        ['label' => 'Pedidos vendidos', 'value' => number_format($month['orders']), 'change' => $change($month['orders'], $lastMonth['orders'])],
+        ['label' => 'Ticket promedio', 'value' => 'RD$ '.number_format($month['average'], 0), 'change' => $change($month['average'], $lastMonth['average'])],
+        ['label' => 'Integrantes que compraron', 'value' => number_format($month['buyers']), 'change' => $change($month['buyers'], $lastMonth['buyers'])],
+    ];
+    $tasks = array_filter([
+        ($openOrders['pending'] ?? 0) > 0 ? ['label' => 'pedidos por aprobar', 'count' => $openOrders['pending'], 'icon' => 'clock', 'href' => route('orders.index', ['view' => 'board'])] : null,
+        ($openOrders['approved'] ?? 0) > 0 ? ['label' => 'pedidos por preparar', 'count' => $openOrders['approved'], 'icon' => 'archive-box', 'href' => route('orders.index', ['view' => 'board'])] : null,
+        ($openOrders['ready'] ?? 0) > 0 ? ['label' => 'pedidos listos para entregar', 'count' => $openOrders['ready'], 'icon' => 'hand-raised', 'href' => route('orders.index', ['view' => 'board'])] : null,
+        $payrollPending > 0 ? ['label' => 'pedidos entregados por enviar a nómina', 'count' => $payrollPending, 'icon' => 'banknotes', 'href' => route('reports.payroll')] : null,
+        $lowStock->isNotEmpty() ? ['label' => 'productos con existencia baja', 'count' => $lowStock->count(), 'icon' => 'exclamation-triangle', 'href' => route('products.index', ['statusFilter' => 'low_stock'])] : null,
+    ]);
+@endphp
+
 <div class="space-y-6">
-    <!-- Header -->
-    <div class="flex items-center justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
-            <flux:heading size="xl">Dashboard de Pedidos</flux:heading>
-            <flux:subheading>Resumen y estadísticas del sistema de pedidos</flux:subheading>
+            <flux:heading size="xl" level="1">Hola, {{ str(auth()->user()->name)->before(' ') }}</flux:heading>
+            <flux:text class="mt-1">{{ now()->translatedFormat('l j \d\e F') }}</flux:text>
         </div>
-        <div class="flex items-center gap-3">
-            <flux:select wire:model.live="selectedPeriod" size="sm">
-                <flux:select.option value="7">Últimos 7 días</flux:select.option>
-                <flux:select.option value="30">Últimos 30 días</flux:select.option>
-                <flux:select.option value="90">Últimos 90 días</flux:select.option>
-            </flux:select>
-            <flux:button icon="store" variant="primary" color="blue" href="{{ route('public.orders') }}" size="sm">Ir a la Tienda</flux:button>
-        </div>
+        <a href="{{ route('store-config.index') }}" wire:navigate>
+            <flux:badge :color="$storeIsOpen ? 'green' : 'amber'" :icon="$storeIsOpen ? 'building-storefront' : 'lock-closed'" size="lg">
+                {{ $storeIsOpen ? 'Tienda abierta' : 'Tienda cerrada temporalmente' }}
+            </flux:badge>
+        </a>
     </div>
 
-    <!-- Store Status Callout -->
-    @if(!$this->storeStatus['is_open'])
-        <flux:callout variant="danger" icon="exclamation-triangle">
-            <flux:callout.heading>Tienda Cerrada</flux:callout.heading>
-            <flux:callout.text>
-                La tienda está cerrada actualmente. Los integrantes no pueden crear nuevos pedidos.
-            </flux:callout.text>
-            <x-slot name="actions">
-                <flux:button href="{{ route('store-config.index') }}" size="sm">
-                    Configurar Tienda
-                </flux:button>
-            </x-slot>
-        </flux:callout>
-    @else
-        <flux:callout variant="success" icon="check-circle">
-            <flux:callout.heading>Tienda Abierta</flux:callout.heading>
-            <flux:callout.text>
-                {{ $this->storeStatus['status'] }} - Temporada: {{ $this->storeStatus['season'] }}
-            </flux:callout.text>
-            <x-slot name="actions">
-                <flux:button variant="ghost" href="{{ route('store-config.index') }}" size="sm">
-                    Ver Configuración
-                </flux:button>
-            </x-slot>
-        </flux:callout>
-    @endif
+    {{-- Pendientes --}}
+    <flux:card>
+        <flux:heading>Por atender</flux:heading>
+        @if($tasks === [])
+            <flux:text class="mt-2 flex items-center gap-2"><flux:icon.check-circle variant="mini" class="text-green-600" /> Todo al día.</flux:text>
+        @else
+            <ul class="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                @foreach($tasks as $task)
+                    <li>
+                        <a href="{{ $task['href'] }}" wire:navigate class="flex items-center gap-3 rounded-lg border border-zinc-200 px-3 py-2.5 hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-800">
+                            <flux:icon :icon="$task['icon']" variant="mini" class="text-zinc-400" />
+                            <span class="font-semibold tabular-nums">{{ $task['count'] }}</span>
+                            <span class="text-sm text-zinc-600 dark:text-zinc-400">{{ $task['label'] }}</span>
+                            <flux:icon.chevron-right variant="micro" class="ms-auto text-zinc-400" />
+                        </a>
+                    </li>
+                @endforeach
+            </ul>
+        @endif
+    </flux:card>
 
-
-
-    <!-- Stats Cards -->
-    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <!-- Total Orders -->
-        <flux:card>
-            <div class="flex items-center gap-4">
-                <div class="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.clipboard-document-list class="h-6 w-6 text-blue-600" />
-                </div>
-                <div class="flex-1">
-                    <flux:text class="text-gray-500">Total Pedidos</flux:text>
-                    <flux:heading size="lg" class="tabular-nums">{{ number_format($stats['total_orders']) }}</flux:heading>
-                    <flux:text size="sm" class="{{ $stats['order_growth'] >= 0 ? 'text-green-600' : 'text-red-600' }}">
-                        {{ $stats['order_growth'] >= 0 ? '+' : '' }}{{ number_format($stats['order_growth'], 1) }}% vs período anterior
+    {{-- Indicadores --}}
+    <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        @foreach($kpis as $kpi)
+            <flux:card>
+                <flux:text>{{ $kpi['label'] }}</flux:text>
+                <p class="mt-1 text-2xl font-semibold tabular-nums">{{ $kpi['value'] }}</p>
+                @if($kpi['change'] !== null)
+                    <flux:text size="sm" :class="\Illuminate\Support\Arr::toCssClasses(['mt-1 flex items-center gap-1', 'text-green-700' => $kpi['change'] >= 0, 'text-red-600' => $kpi['change'] < 0])">
+                        <flux:icon :icon="$kpi['change'] >= 0 ? 'arrow-trending-up' : 'arrow-trending-down'" variant="micro" />
+                        {{ $kpi['change'] > 0 ? '+' : '' }}{{ $kpi['change'] }}% vs. mismo período del mes pasado
                     </flux:text>
-                </div>
-            </div>
-        </flux:card>
-
-        <!-- Pending Orders -->
-        <flux:card>
-            <div class="flex items-center gap-4">
-                <div class="w-12 h-12 bg-yellow-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.clock class="h-6 w-6 text-yellow-600" />
-                </div>
-                <div class="flex-1">
-                    <flux:text class="text-gray-500">Pendientes</flux:text>
-                    <flux:heading size="lg" class="tabular-nums">{{ number_format($stats['pending_orders']) }}</flux:heading>
-                    <flux:text size="sm" class="text-gray-500">
-                        {{ $stats['total_orders'] > 0 ? number_format(($stats['pending_orders'] / $stats['total_orders']) * 100, 1) : 0 }}% del total
-                    </flux:text>
-                </div>
-            </div>
-        </flux:card>
-
-        <!-- Total Amount -->
-        <flux:card>
-            <div class="flex items-center gap-4">
-                <div class="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.currency-dollar class="h-6 w-6 text-green-600" />
-                </div>
-                <div class="flex-1">
-                    <flux:text class="text-gray-500">Monto Total</flux:text>
-                    <flux:heading size="lg" class="tabular-nums">${{ number_format($stats['total_amount'], 2) }}</flux:heading>
-                    <flux:text size="sm" class="{{ $stats['amount_growth'] >= 0 ? 'text-green-600' : 'text-red-600' }}">
-                        {{ $stats['amount_growth'] >= 0 ? '+' : '' }}{{ number_format($stats['amount_growth'], 1) }}% vs período anterior
-                    </flux:text>
-                </div>
-            </div>
-        </flux:card>
-
-        <!-- Average Order Value -->
-        <flux:card>
-            <div class="flex items-center gap-4">
-                <div class="w-12 h-12 bg-purple-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.chart-bar class="h-6 w-6 text-purple-600" />
-                </div>
-                <div class="flex-1">
-                    <flux:text class="text-gray-500">Valor Promedio</flux:text>
-                    <flux:heading size="lg" class="tabular-nums">${{ number_format($stats['avg_order_value'], 2) }}</flux:heading>
-                    <flux:text size="sm" class="text-gray-500">por pedido</flux:text>
-                </div>
-            </div>
-        </flux:card>
+                @endif
+            </flux:card>
+        @endforeach
     </div>
 
-    <!-- Charts Section -->
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <!-- Orders Trend Chart -->
-        <flux:card>
-            <div class="flex items-center justify-between mb-6">
-                <div>
-                    <flux:heading size="lg">Tendencia de Pedidos</flux:heading>
-                    <flux:subheading>Evolución de pedidos y montos en el tiempo</flux:subheading>
-                </div>
+    <div class="grid gap-6 xl:grid-cols-3">
+        <flux:card class="xl:col-span-2">
+            <div class="flex items-center justify-between">
+                <flux:heading>Ventas de los últimos 30 días</flux:heading>
+                <flux:button size="sm" variant="ghost" :href="route('reports.sales')" wire:navigate icon-trailing="arrow-right">Reporte</flux:button>
             </div>
-            
-            <flux:chart wire:model="ordersData" class="aspect-[3/1]">
+            <flux:chart :value="$series" class="mt-4 aspect-[3/1]">
                 <flux:chart.svg>
-                    <flux:chart.line field="orders" class="text-blue-500 dark:text-blue-400" />
-                    <flux:chart.point field="orders" class="text-blue-500" r="4" />
-                    <flux:chart.axis axis="x" field="date">
+                    <flux:chart.line field="total" class="text-brand-600 dark:text-brand-400" />
+                    <flux:chart.area field="total" class="text-brand-600/10 dark:text-brand-400/10" />
+                    <flux:chart.axis axis="x" field="date" :format="['month' => 'short', 'day' => 'numeric']">
                         <flux:chart.axis.tick />
                         <flux:chart.axis.line />
                     </flux:chart.axis>
-                    <flux:chart.axis axis="y">
+                    <flux:chart.axis axis="y" :format="['notation' => 'compact']">
                         <flux:chart.axis.grid />
                         <flux:chart.axis.tick />
                     </flux:chart.axis>
                     <flux:chart.cursor />
                 </flux:chart.svg>
                 <flux:chart.tooltip>
-                    <flux:chart.tooltip.heading field="date" :format="['month' => 'short', 'day' => 'numeric']" />
+                    <flux:chart.tooltip.heading field="date" :format="['weekday' => 'short', 'month' => 'long', 'day' => 'numeric']" />
+                    <flux:chart.tooltip.value field="total" label="Ventas" :format="['style' => 'currency', 'currency' => 'DOP']" />
                     <flux:chart.tooltip.value field="orders" label="Pedidos" />
-                    <flux:chart.tooltip.value field="amount" label="Monto" :format="['style' => 'currency', 'currency' => 'USD']" />
                 </flux:chart.tooltip>
             </flux:chart>
         </flux:card>
 
-        <!-- Status Distribution Chart -->
         <flux:card>
-            <div class="flex items-center justify-between mb-6">
-                <div>
-                    <flux:heading size="lg">Distribución por Estado</flux:heading>
-                    <flux:subheading>Proporción de pedidos por estado</flux:subheading>
-                </div>
-            </div>
-            
-            <div class="space-y-4">
-                @foreach($statusData as $item)
-                    @if($item['count'] > 0)
-                        <div class="flex items-center justify-between">
-                            <div class="flex items-center gap-3">
-                                <div class="w-3 h-3 rounded-full bg-{{ $item['color'] }}-500"></div>
-                                <flux:text>{{ $item['status'] }}</flux:text>
-                            </div>
-                            <div class="flex items-center gap-2">
-                                <flux:text class="font-medium">{{ number_format($item['count']) }}</flux:text>
-                                <flux:text size="sm" class="text-gray-500">
-                                    ({{ $stats['total_orders'] > 0 ? number_format(($item['count'] / $stats['total_orders']) * 100, 1) : 0 }}%)
-                                </flux:text>
-                            </div>
+            <flux:heading>Más vendidos del mes</flux:heading>
+            <ol class="mt-3 space-y-3">
+                @forelse($topProducts as $product)
+                    <li class="flex items-center gap-3">
+                        <span class="w-4 text-sm text-zinc-400 tabular-nums">{{ $loop->iteration }}</span>
+                        <div class="min-w-0 flex-1">
+                            <p class="truncate text-sm font-medium">{{ $product->name }}</p>
+                            <p class="text-xs text-zinc-500">{{ number_format($product->units) }} unidades</p>
                         </div>
-                    @endif
-                @endforeach
-            </div>
+                        <span class="text-sm font-medium tabular-nums">RD$ {{ number_format($product->total, 0) }}</span>
+                    </li>
+                @empty
+                    <flux:text>Aún no hay ventas este mes.</flux:text>
+                @endforelse
+            </ol>
         </flux:card>
     </div>
 
-    <!-- Tables Section -->
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <!-- Top Products -->
-        <flux:card>
-            <div class="flex items-center justify-between mb-6">
-                <div>
-                    <flux:heading size="lg">Productos Más Solicitados</flux:heading>
-                    <flux:subheading>Productos con mayor cantidad solicitada</flux:subheading>
-                </div>
+    <div class="grid gap-6 xl:grid-cols-3">
+        <flux:card class="xl:col-span-2">
+            <div class="mb-2 flex items-center justify-between">
+                <flux:heading>Pedidos recientes</flux:heading>
+                <flux:button size="sm" variant="ghost" :href="route('orders.index', ['view' => 'list'])" wire:navigate icon-trailing="arrow-right">Ver todos</flux:button>
             </div>
-            
-            <div class="space-y-4">
-                @foreach($topProductsData as $index => $item)
-                    <div class="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                        <div class="flex items-center gap-3">
-                            <div class="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
-                                <flux:text size="xs" class="font-bold text-blue-600">{{ $index + 1 }}</flux:text>
-                            </div>
-                            <div>
-                                <flux:text class="font-medium">{{ $item['product'] }}</flux:text>
-                                <flux:text size="sm" class="text-gray-500">{{ number_format($item['quantity']) }} unidades</flux:text>
-                            </div>
-                        </div>
-                        <flux:text class="font-medium">${{ number_format($item['amount'], 2) }}</flux:text>
-                    </div>
-                @endforeach
-            </div>
+            <flux:table>
+                <flux:table.rows>
+                    @foreach($recentOrders as $order)
+                        <flux:table.row>
+                            <flux:table.cell>
+                                <a href="{{ route('orders.view', $order->id) }}" wire:navigate class="font-medium hover:underline">{{ $order->order_number }}</a>
+                                <span class="block text-xs text-zinc-500">{{ $order->employee?->name }}</span>
+                            </flux:table.cell>
+                            <flux:table.cell class="text-zinc-500">{{ $order->created_at->diffForHumans() }}</flux:table.cell>
+                            <flux:table.cell align="end" class="tabular-nums">RD$ {{ number_format($order->total, 2) }}</flux:table.cell>
+                            <flux:table.cell align="end"><flux:badge size="sm" :color="$order->getStatusColor()">{{ $order->getStatusText() }}</flux:badge></flux:table.cell>
+                        </flux:table.row>
+                    @endforeach
+                </flux:table.rows>
+            </flux:table>
         </flux:card>
 
-        <!-- Top Employees -->
         <flux:card>
-            <div class="flex items-center justify-between mb-6">
-                <div>
-                    <flux:heading size="lg">Integrantes Más Activos</flux:heading>
-                    <flux:subheading>Integrantes con más pedidos realizados</flux:subheading>
-                </div>
-            </div>
-            
-            <div class="space-y-4">
-                @foreach($topEmployeesData as $index => $item)
-                    <div class="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                        <div class="flex items-center gap-3">
-                            <div class="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center">
-                                <flux:text size="xs" class="font-bold text-green-600">{{ $index + 1 }}</flux:text>
-                            </div>
-                            <div>
-                                <flux:text class="font-medium">{{ $item['employee'] }}</flux:text>
-                                <flux:text size="sm" class="text-gray-500">{{ number_format($item['orders']) }} pedidos</flux:text>
-                            </div>
-                        </div>
-                        <flux:text class="font-medium">${{ number_format($item['amount'], 2) }}</flux:text>
-                    </div>
-                @endforeach
-            </div>
+            <flux:heading>Existencia baja</flux:heading>
+            <ul class="mt-3 space-y-2">
+                @forelse($lowStock as $product)
+                    <li class="flex items-center justify-between gap-3 text-sm">
+                        <a href="{{ route('products.edit', $product) }}" wire:navigate class="truncate hover:underline">{{ $product->name }}</a>
+                        <flux:badge size="sm" :color="$product->stock <= 0 ? 'red' : 'amber'">{{ $product->stock <= 0 ? 'Agotado' : $product->stock }}</flux:badge>
+                    </li>
+                @empty
+                    <flux:text>Sin alertas. Activa "Controlar existencia" en los productos para recibirlas.</flux:text>
+                @endforelse
+            </ul>
         </flux:card>
     </div>
-
-    <!-- Priority Distribution -->
-    <flux:card>
-        <div class="flex items-center justify-between mb-6">
-            <div>
-                <flux:heading size="lg">Distribución por Prioridad</flux:heading>
-                <flux:subheading>Proporción de pedidos por nivel de prioridad</flux:subheading>
-            </div>
-        </div>
-        
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-            @foreach($priorityData as $item)
-                @if($item['count'] > 0)
-                    <div class="text-center p-4 bg-gray-50 rounded-lg">
-                        <div class="w-4 h-4 rounded-full bg-{{ $item['color'] }}-500 mx-auto mb-2"></div>
-                        <flux:text class="font-medium">{{ $item['priority'] }}</flux:text>
-                        <flux:heading size="lg" class="text-{{ $item['color'] }}-600">{{ number_format($item['count']) }}</flux:heading>
-                        <flux:text size="sm" class="text-gray-500">
-                            {{ $stats['total_orders'] > 0 ? number_format(($item['count'] / $stats['total_orders']) * 100, 1) : 0 }}%
-                        </flux:text>
-                    </div>
-                @endif
-            @endforeach
-        </div>
-    </flux:card>
-</div> 
+</div>

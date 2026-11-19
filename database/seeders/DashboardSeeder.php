@@ -2,15 +2,15 @@
 
 namespace Database\Seeders;
 
-use App\Models\User;
-use App\Models\Company;
 use App\Models\Category;
+use App\Models\Company;
 use App\Models\Employee;
-use App\Models\Product;
 use App\Models\Order;
 use App\Models\OrderItem;
-use Illuminate\Database\Seeder;
+use App\Models\Product;
+use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Database\Seeder;
 
 class DashboardSeeder extends Seeder
 {
@@ -50,23 +50,23 @@ class DashboardSeeder extends Seeder
         foreach ($employees as $emp) {
             Employee::create(array_merge($emp, [
                 'company_id' => $company->id,
-                'code' => 'EMP' . substr($emp['cedula'], -4),
+                'code' => 'EMP'.substr($emp['cedula'], -4),
                 'active' => true,
             ]));
         }
 
         // Create products
         $products = [
-            ['code' => 'LAP001', 'description' => 'Laptop HP 15"', 'price' => 450.00],
-            ['code' => 'MON001', 'description' => 'Monitor 24"', 'price' => 180.00],
-            ['code' => 'TEC001', 'description' => 'Teclado inalámbrico', 'price' => 25.00],
-            ['code' => 'MOUSE001', 'description' => 'Mouse óptico', 'price' => 15.00],
-            ['code' => 'PAP001', 'description' => 'Papel A4 500 hojas', 'price' => 8.00],
-            ['code' => 'PEN001', 'description' => 'Bolígrafos x12', 'price' => 5.00],
-            ['code' => 'DESK001', 'description' => 'Escritorio de oficina', 'price' => 120.00],
-            ['code' => 'CHAIR001', 'description' => 'Silla ergonómica', 'price' => 85.00],
-            ['code' => 'CLEAN001', 'description' => 'Detergente limpiador', 'price' => 12.00],
-            ['code' => 'TOOL001', 'description' => 'Kit de herramientas', 'price' => 45.00],
+            ['code' => 'LAP001', 'name' => 'Laptop HP 15"', 'price' => 450.00],
+            ['code' => 'MON001', 'name' => 'Monitor 24"', 'price' => 180.00],
+            ['code' => 'TEC001', 'name' => 'Teclado inalámbrico', 'price' => 25.00],
+            ['code' => 'MOUSE001', 'name' => 'Mouse óptico', 'price' => 15.00],
+            ['code' => 'PAP001', 'name' => 'Papel A4 500 hojas', 'price' => 8.00],
+            ['code' => 'PEN001', 'name' => 'Bolígrafos x12', 'price' => 5.00],
+            ['code' => 'DESK001', 'name' => 'Escritorio de oficina', 'price' => 120.00],
+            ['code' => 'CHAIR001', 'name' => 'Silla ergonómica', 'price' => 85.00],
+            ['code' => 'CLEAN001', 'name' => 'Detergente limpiador', 'price' => 12.00],
+            ['code' => 'TOOL001', 'name' => 'Kit de herramientas', 'price' => 45.00],
         ];
 
         foreach ($products as $prod) {
@@ -102,7 +102,7 @@ class DashboardSeeder extends Seeder
                 $employee = $employees->random();
                 $status = $statuses[array_rand($statuses)];
                 $priority = $priorities[array_rand($priorities)];
-                
+
                 // Adjust status based on date (older orders are more likely to be completed)
                 if ($i < 7) {
                     $status = $statuses[array_rand(['pending', 'approved'])];
@@ -138,6 +138,7 @@ class DashboardSeeder extends Seeder
                     OrderItem::create([
                         'order_id' => $order->id,
                         'product_id' => $product->id,
+                        'product_name' => $product->name,
                         'quantity' => $quantity,
                         'price' => $product->price,
                         'subtotal' => $subtotal,
@@ -153,4 +154,4 @@ class DashboardSeeder extends Seeder
             }
         }
     }
-} 
+}

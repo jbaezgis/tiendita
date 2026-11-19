@@ -2,98 +2,83 @@
 
 namespace App\Console\Commands;
 
-use Illuminate\Console\Command;
 use App\Models\StoreConfig;
+use Illuminate\Console\Command;
+use Illuminate\Support\Carbon;
 
 class ManageStoreStatus extends Command
 {
-    /**
-     * The name and signature of the console command.
-     *
-     * @var string
-     */
-    protected $signature = 'store:status {action : open|close|info} {--season= : Set current season} {--opening-date= : Set store opening date (YYYY-MM-DD HH:MM)} {--closing-date= : Set store closing date (YYYY-MM-DD HH:MM)}';
+    protected $signature = 'store:status
+        {action : open|close|info}
+        {--message= : Mensaje para los integrantes al cerrar}
+        {--reopens-at= : Fecha de reapertura automática (YYYY-MM-DD HH:MM)}';
 
-    /**
-     * The console command description.
-     *
-     * @var string
-     */
-    protected $description = 'Manage store status (open/close) and configuration';
+    protected $description = 'Abre, cierra temporalmente o muestra el estado de la tienda';
 
-    /**
-     * Execute the console command.
-     */
-    public function handle()
+    public function handle(): int
     {
-        $action = $this->argument('action');
         $config = StoreConfig::getCurrentConfig();
 
-        switch ($action) {
-            case 'open':
-                $this->openStore($config);
-                break;
-            case 'close':
-                $this->closeStore($config);
-                break;
-            case 'info':
-                $this->showInfo($config);
-                break;
-            default:
-                $this->error('Acción no válida. Use: open, close, o info');
-                return 1;
-        }
-
-        return 0;
+        return match ($this->argument('action')) {
+            'open' => $this->open($config),
+            'close' => $this->close($config),
+            'info' => $this->showStatus($config),
+            default => $this->invalidAction(),
+        };
     }
 
-    private function openStore(StoreConfig $config)
+    private function open(StoreConfig $config): int
     {
-        $config->update(['is_open' => true]);
-        
-        $openingDate = $this->option('opening-date');
-        $closingDate = $this->option('closing-date');
-        
-        if ($openingDate) {
-            $config->update(['store_opening_date' => $openingDate]);
-        }
-        
-        if ($closingDate) {
-            $config->update(['store_closing_date' => $closingDate]);
-        }
+        $config->open();
+        $this->info('La tienda está abierta.');
 
-        $this->info('✅ Tienda abierta exitosamente');
-        $this->showInfo($config);
+        return self::SUCCESS;
     }
 
-    private function closeStore(StoreConfig $config)
+    private function close(StoreConfig $config): int
     {
-        $config->update(['is_open' => false]);
-        $this->info('🔒 Tienda cerrada exitosamente');
-        $this->showInfo($config);
+        $reopensAt = null;
+
+        if ($value = $this->option('reopens-at')) {
+            try {
+                $reopensAt = Carbon::createFromFormat('Y-m-d H:i', $value);
+            } catch (\Throwable) {
+                $this->error('La fecha de reapertura debe tener el formato YYYY-MM-DD HH:MM.');
+
+                return self::FAILURE;
+            }
+
+            if ($reopensAt->isPast()) {
+                $this->error('La fecha de reapertura debe ser futura.');
+
+                return self::FAILURE;
+            }
+        }
+
+        $config->close($this->option('message'), $reopensAt);
+        $this->info('La tienda quedó cerrada temporalmente.'.($reopensAt ? " Reabre el {$reopensAt->format('d/m/Y H:i')}." : ''));
+
+        return self::SUCCESS;
     }
 
-    private function showInfo(StoreConfig $config)
+    private function showStatus(StoreConfig $config): int
     {
-        $this->info('📊 Estado de la Tienda');
-        $this->info('==================');
-        $this->info('Estado: ' . ($config->is_open ? '🟢 Abierta' : '🔴 Cerrada'));
-        $this->info('Estado real: ' . $config->getStoreStatus());
-        $this->info('Temporada: ' . $config->current_season);
-        $this->info('Estado temporada: ' . $config->getSeasonStatus());
-        
-        if ($config->store_opening_date) {
-            $this->info('Fecha apertura: ' . $config->store_opening_date->format('Y-m-d H:i'));
-        }
-        
-        if ($config->store_closing_date) {
-            $this->info('Fecha cierre: ' . $config->store_closing_date->format('Y-m-d H:i'));
-        }
-        
-        $this->info('Monto máximo por pedido: RD$ ' . number_format($config->max_order_amount, 2));
-        
-        if ($config->notes) {
-            $this->info('Notas: ' . $config->notes);
-        }
+        $this->table(['Dato', 'Valor'], [
+            ['Estado', StoreConfig::isStoreOpen() ? 'Abierta' : 'Cerrada'],
+            ['Mensaje de cierre', $config->closure_message ?? '—'],
+            ['Reapertura automática', $config->reopens_at?->format('d/m/Y H:i') ?? '—'],
+            ['Límite de compra', StoreConfig::purchaseLimitPeriodOptions()[$config->purchase_limit_period] ?? $config->purchase_limit_period],
+            ['Monto máximo por pedido', $config->max_order_amount ? 'RD$ '.number_format((float) $config->max_order_amount, 2) : 'Sin máximo'],
+            ['Cuotas máximas', $config->max_installments],
+        ]);
+
+        return self::SUCCESS;
+    }
+
+    private function invalidAction(): int
+    {
+        $this->error('Acción no válida. Usa open, close o info.');
+
+        return self::FAILURE;
     }
 }

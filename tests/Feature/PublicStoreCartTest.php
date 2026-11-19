@@ -3,6 +3,7 @@
 use App\Models\Category;
 use App\Models\Company;
 use App\Models\Employee;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductCategory;
 use App\Models\StoreConfig;
@@ -17,7 +18,7 @@ beforeEach(function () {
     Role::findOrCreate('empleado');
 
     // Por defecto StoreConfig se crea cerrada y addToCart abortaría.
-    StoreConfig::create(['is_open' => true, 'current_season' => 'Test', 'max_order_amount' => 100000]);
+    StoreConfig::create(['is_open' => true]);
 
     $this->category = Category::create([
         'code' => 'CAT-A',
@@ -47,7 +48,7 @@ beforeEach(function () {
 
     $this->productA = Product::create([
         'code' => 'P-1',
-        'description' => 'Acondicionador OGX Argan Oil Morocco XS 13oz.',
+        'name' => 'Acondicionador OGX Argan Oil Morocco XS 13oz.',
         'price' => 291.90,
         'product_category_id' => $productCategory->id,
         'is_active' => true,
@@ -55,7 +56,7 @@ beforeEach(function () {
 
     $this->productB = Product::create([
         'code' => 'P-2',
-        'description' => 'Acondicionador OGX Biotin & Collagen 13oz.',
+        'name' => 'Acondicionador OGX Biotin & Collagen 13oz.',
         'price' => 271.05,
         'product_category_id' => $productCategory->id,
         'is_active' => true,
@@ -244,4 +245,184 @@ it('renderiza los divs balanceados cuando el integrante no tiene limite de compr
     $cerrados = preg_match_all('/<\/div>/i', $html);
 
     expect($cerrados)->toBe($abiertos);
+});
+
+it('la búsqueda no muestra productos inactivos ni de otra categoría', function () {
+    // El orWhere del código escapaba del filtro de activos y de categoría.
+    $otherCategory = ProductCategory::create(['name' => 'Bebidas', 'is_active' => true]);
+
+    Product::create([
+        'code' => 'P-ARGAN-INACTIVO',
+        'name' => 'Shampoo Argan descontinuado',
+        'price' => 100,
+        'product_category_id' => $this->productA->product_category_id,
+        'is_active' => false,
+    ]);
+
+    Product::create([
+        'code' => 'P-3',
+        'name' => 'Jugo Argan',
+        'price' => 50,
+        'product_category_id' => $otherCategory->id,
+        'is_active' => true,
+    ]);
+
+    $component = Volt::actingAs($this->user)
+        ->test('public.orders')
+        ->set('search', 'ARGAN')
+        ->set('categoryFilter', (string) $this->productA->product_category_id);
+
+    expect($component->get('products')->pluck('code')->all())->toBe(['P-1']);
+});
+
+it('muestra las categorías como filtros y el progreso del límite de compra', function () {
+    Volt::actingAs($this->user)
+        ->test('public.orders')
+        ->assertSee('Cuidado personal')
+        ->call('addToCart', $this->productA)
+        ->assertSee('limit-progress', escape: false)
+        ->assertSee('Te quedan RD$ 8,208.10');
+});
+
+it('enlaza el aviso de pedido pendiente con Mis Pedidos', function () {
+    // Order::creating() toma created_by del usuario autenticado.
+    $this->actingAs($this->user);
+
+    Order::create([
+        'employee_id' => $this->employee->id,
+        'category_id' => $this->category->id,
+        'order_date' => now()->toDateString(),
+        'subtotal' => 100,
+        'total' => 100,
+        'priority' => 'medium',
+        'status' => 'pending',
+    ]);
+
+    Volt::actingAs($this->user)
+        ->test('public.orders')
+        ->assertSee('Tienes un pedido pendiente')
+        ->assertSee(route('public.orders.history'));
+});
+
+it('cuenta los pedidos por estado sobre todo el historial y no solo la página actual', function () {
+    // Order::creating() toma created_by del usuario autenticado.
+    $this->actingAs($this->user);
+
+    foreach (range(1, 12) as $i) {
+        Order::create([
+            'employee_id' => $this->employee->id,
+            'category_id' => $this->category->id,
+            'order_date' => now()->toDateString(),
+            'subtotal' => 100,
+            'total' => 100,
+            'priority' => 'medium',
+            'status' => $i <= 11 ? 'delivered' : 'pending',
+        ]);
+    }
+
+    $component = Volt::actingAs($this->user)->test('public.orders-history');
+
+    expect($component->get('statusCounts'))->toBe(['delivered' => 11, 'pending' => 1]);
+});
+
+it('pide confirmación antes de cancelar un pedido pendiente', function () {
+    // Order::creating() toma created_by del usuario autenticado.
+    $this->actingAs($this->user);
+
+    $order = Order::create([
+        'employee_id' => $this->employee->id,
+        'category_id' => $this->category->id,
+        'order_date' => now()->toDateString(),
+        'subtotal' => 100,
+        'total' => 100,
+        'priority' => 'medium',
+        'status' => 'pending',
+    ]);
+
+    Volt::actingAs($this->user)
+        ->test('public.orders-history')
+        ->call('confirmCancelOrder', $order->id)
+        ->assertSet('orderToCancel', $order->id)
+        ->assertDispatched('modal-show')
+        ->call('cancelOrder', $order->id)
+        ->assertSet('orderToCancel', null);
+
+    expect($order->fresh()->status)->toBe('cancelled');
+});
+
+it('muestra la navegación de la tienda con la sección actual marcada', function () {
+    Volt::actingAs($this->user)
+        ->test('public.orders-history')
+        ->assertSee('Navegación principal')
+        ->assertSee('aria-current="page"', escape: false);
+});
+
+it('no permite enviar el pedido sin autorizar el descuento por nómina', function () {
+    Volt::actingAs($this->user)
+        ->test('public.orders')
+        ->call('addToCart', $this->productA)
+        ->call('createOrder')
+        ->assertHasErrors('payrollAuthorized');
+
+    expect(Order::count())->toBe(0);
+});
+
+it('envía el pedido con la autorización y las cuotas elegidas', function () {
+    StoreConfig::first()->update(['max_installments' => 2]);
+
+    Volt::actingAs($this->user)
+        ->test('public.orders')
+        ->call('addToCart', $this->productA, 2)
+        ->set('installments', 2)
+        ->set('payrollAuthorized', true)
+        ->call('createOrder')
+        ->assertHasNoErrors()
+        ->assertRedirect(route('public.orders.history'));
+
+    $order = Order::first();
+
+    expect($order->installments)->toBe(2)
+        ->and((float) $order->total)->toBe(583.8)
+        ->and($order->items->first()->product_name)->toBe($this->productA->name);
+});
+
+it('no deja agregar productos agotados ni pasar el tope por pedido', function () {
+    $this->productA->update(['track_inventory' => true, 'stock' => 0]);
+    $this->productB->update(['max_per_order' => 2]);
+
+    Volt::actingAs($this->user)
+        ->test('public.orders')
+        ->assertSee('Agotado')
+        ->call('addToCart', $this->productA)
+        ->assertSet('cart', [])
+        ->call('addToCart', $this->productB, 2)
+        ->call('addToCart', $this->productB)
+        ->assertSet('cart.'.$this->productB->id.'.quantity', 2);
+});
+
+it('muestra el detalle del producto con su ficha técnica', function () {
+    $this->productA->update([
+        'presentation' => 'Frasco 13 oz',
+        'description' => '<p>Para cabello <strong>seco</strong></p>',
+        'specifications' => ['Contenido neto' => '385 ml', 'Registro sanitario' => 'DGM-123'],
+    ]);
+
+    Volt::actingAs($this->user)
+        ->test('public.orders')
+        ->call('showProduct', $this->productA->id)
+        ->assertDispatched('modal-show')
+        ->assertSee('Frasco 13 oz')
+        ->assertSee('385 ml')
+        ->assertSee('<strong>seco</strong>', escape: false)
+        ->assertSee('ITBIS incluido');
+});
+
+it('cobra al integrante el precio con ITBIS cuando el precio del producto es base', function () {
+    $this->productB->update(['price' => 100, 'price_includes_tax' => false]);
+
+    Volt::actingAs($this->user)
+        ->test('public.orders')
+        ->assertSee('RD$ 118.00')
+        ->call('addToCart', $this->productB)
+        ->assertSee('Total: RD$ 118.00');
 });

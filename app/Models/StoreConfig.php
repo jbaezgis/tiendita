@@ -6,34 +6,45 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
+/**
+ * Configuración única de la tienda. La tienda está abierta todo el año; solo se cierra
+ * temporalmente, con un mensaje para los integrantes y, si se indica, reapertura automática.
+ */
 class StoreConfig extends Model
 {
     use HasFactory;
 
     protected $fillable = [
         'is_open',
-        'current_season',
-        'season_start_date',
-        'season_end_date',
-        'store_opening_date',
-        'store_closing_date',
+        'closure_message',
+        'reopens_at',
         'max_order_amount',
+        'purchase_limit_period',
+        'max_installments',
         'notes',
+        'store_policies',
         'updated_by',
     ];
 
-    protected $casts = [
-        'is_open' => 'boolean',
-        'season_start_date' => 'date',
-        'season_end_date' => 'date',
-        'store_opening_date' => 'datetime',
-        'store_closing_date' => 'datetime',
-        'max_order_amount' => 'decimal:2',
-    ];
-
-    protected static function booted()
+    protected function casts(): array
     {
-        // Configuración automática al crear/actualizar
+        return [
+            'is_open' => 'boolean',
+            'reopens_at' => 'datetime',
+            'max_order_amount' => 'decimal:2',
+            'max_installments' => 'integer',
+        ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public static function purchaseLimitPeriodOptions(): array
+    {
+        return [
+            'order' => 'Por pedido',
+            'month' => 'Por mes (suma de los pedidos del mes)',
+        ];
     }
 
     public function updater(): BelongsTo
@@ -44,85 +55,49 @@ class StoreConfig extends Model
     public static function getCurrentConfig(): self
     {
         return self::firstOrCreate([], [
-            'is_open' => false,
-            'current_season' => 'Sin temporada',
-            'max_order_amount' => 10000.00,
+            'is_open' => true,
+            'max_installments' => 1,
         ]);
     }
 
+    /**
+     * Abierta, o cerrada con una fecha de reapertura que ya pasó.
+     */
     public static function isStoreOpen(): bool
     {
         $config = self::getCurrentConfig();
-        
-        if (!$config->is_open) {
-            return false;
-        }
 
-        $now = now();
-        
-        // Verificar si estamos dentro del período de apertura de la tienda
-        if ($config->store_opening_date && $config->store_closing_date) {
-            return $now->between($config->store_opening_date, $config->store_closing_date);
-        }
-
-        return $config->is_open;
+        return $config->is_open || ($config->reopens_at !== null && $config->reopens_at->isPast());
     }
 
-    public function getSeasonStatus(): string
+    public function close(?string $message, ?\DateTimeInterface $reopensAt, ?User $by = null): void
     {
-        if (!$this->season_start_date || !$this->season_end_date) {
-            return 'Sin temporada configurada';
-        }
-
-        $now = now();
-        
-        if ($now->lt($this->season_start_date)) {
-            return 'Temporada próxima';
-        }
-        
-        if ($now->gt($this->season_end_date)) {
-            return 'Temporada finalizada';
-        }
-        
-        return 'Temporada activa';
+        $this->update([
+            'is_open' => false,
+            'closure_message' => $message,
+            'reopens_at' => $reopensAt,
+            'updated_by' => $by?->id,
+        ]);
     }
 
-    public function getStoreStatus(): string
+    public function open(?User $by = null): void
     {
-        if (!self::isStoreOpen()) {
-            return 'Cerrada';
-        }
-
-        if (!$this->store_opening_date || !$this->store_closing_date) {
-            return 'Abierta (sin límite de tiempo)';
-        }
-
-        $now = now();
-        $daysLeft = $now->diffInDays($this->store_closing_date, false);
-        
-        if ($daysLeft < 0) {
-            return 'Cerrada';
-        }
-        
-        if ($daysLeft <= 3) {
-            return "Abierta (cierra en {$daysLeft} días)";
-        }
-        
-        return 'Abierta';
+        $this->update([
+            'is_open' => true,
+            'closure_message' => null,
+            'reopens_at' => null,
+            'updated_by' => $by?->id,
+        ]);
     }
 
-    public static function getSeasonOptions(): array
+    public function closureMessageForEmployees(): string
     {
-        return [
-            'Útiles Escolares' => 'Útiles Escolares',
-            'Navidad' => 'Navidad',
-            'Día del Niño' => 'Día del Niño',
-            'Día de la Madre' => 'Día de la Madre',
-            'Día del Padre' => 'Día del Padre',
-            'Pascua' => 'Pascua',
-            'Verano' => 'Verano',
-            'Invierno' => 'Invierno',
-            'Otros' => 'Otros',
-        ];
+        $message = $this->closure_message ?: 'La tienda está cerrada temporalmente.';
+
+        if ($this->reopens_at) {
+            $message .= ' Volvemos a abrir el '.$this->reopens_at->translatedFormat('j \d\e F \a \l\a\s g:i A').'.';
+        }
+
+        return $message;
     }
-} 
+}

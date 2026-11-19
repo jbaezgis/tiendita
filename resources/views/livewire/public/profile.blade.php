@@ -62,23 +62,19 @@ new #[Layout('components.layouts.public')] class extends Component {
     }
 }; ?>
 
-<div>
-    <x-public-header>
-        <flux:button variant="primary" color="blue" href="{{ route('public.orders') }}" icon="shopping-cart" wire:navigate>
-            Ir a la tienda
-        </flux:button>
-    </x-public-header>
+<div class="pb-20 md:pb-0">
+    <x-public-header active="profile" />
 
-    <div class="mx-auto max-w-3xl px-4 py-8 sm:px-6 lg:px-8">
-        <div class="mb-6">
-            <flux:heading size="xl" class="text-gray-900">Mi Perfil</flux:heading>
-            <flux:subheading class="text-gray-600">Consulta tus datos y actualiza tu contraseña</flux:subheading>
+    <main class="mx-auto max-w-3xl px-4 py-5 sm:px-6 sm:py-8">
+        <div class="mb-5">
+            <h1 class="text-2xl font-bold text-balance text-zinc-900">Mi Perfil</h1>
+            <p class="text-sm text-zinc-500">Consulta tus datos y actualiza tu contraseña</p>
         </div>
 
         {{-- Datos de nómina: solo lectura --}}
         <flux:card class="mb-6">
             <div class="mb-4 flex items-center gap-3">
-                <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-neutral-200 font-semibold text-black">
+                <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-100 text-lg font-semibold text-brand-700">
                     {{ $user->initials() }}
                 </span>
                 <div class="min-w-0">
@@ -155,11 +151,11 @@ new #[Layout('components.layouts.public')] class extends Component {
                 />
 
                 <div class="flex justify-end">
-                    <flux:button variant="primary" type="submit">
+                    <flux:button variant="primary" type="submit" class="w-full sm:w-auto">
                         Actualizar contraseña
                     </flux:button>
                 </div>
             </form>
         </flux:card>
-    </div>
+    </main>
 </div>

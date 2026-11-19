@@ -1,673 +1,477 @@
 <?php
 
-use App\Models\Order;
-use App\Models\Employee;
-use App\Models\Category;
-use Livewire\WithPagination;
-use Livewire\Attributes\Layout;
-use Livewire\Volt\Component;
-use Flux\Flux;
-use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\OrdersExport;
+use App\Models\Company;
+use App\Models\Order;
+use App\Models\OrderItem;
+use Flux\Flux;
+use Livewire\Attributes\Computed;
+use Livewire\Attributes\Layout;
+use Livewire\Attributes\Url;
+use Livewire\Volt\Component;
+use Livewire\WithPagination;
+use Maatwebsite\Excel\Facades\Excel;
 
+/**
+ * Gestión de pedidos: tablero por estado para el día a día y lista con filtros, acciones
+ * masivas, exportación y lista de preparación para el almacén.
+ */
 new #[Layout('components.layouts.app')] class extends Component {
     use WithPagination;
 
-    protected $queryString = [
-        'search' => ['except' => ''],
-    ];
+    private const SORTABLE = ['order_number', 'created_at', 'total'];
 
-    public $search = '';
-    public $statusFilter = '';
-    public $priorityFilter = '';
-    public $employeeFilter = '';
-    public $perPage = 10;
-    public $sortBy = 'created_at';
-    public $sortDirection = 'desc';
-    
-    // Modal states
-    public $showApprovalModal = false;
-    public $showRejectionModal = false;
-    public $selectedOrder = null;
-    public $rejectionReason = '';
+    #[Url(except: 'board')]
+    public string $view = 'board';
 
-    public function updatedSearch()
+    #[Url(except: '')]
+    public string $search = '';
+
+    #[Url(except: '')]
+    public string $statusFilter = '';
+
+    #[Url(except: '')]
+    public string $companyFilter = '';
+
+    /** @var array{start?: ?string, end?: ?string} */
+    public array $dateRange = [];
+
+    public string $sortBy = 'created_at';
+
+    public string $sortDirection = 'desc';
+
+    /** @var list<string> */
+    public array $selected = [];
+
+    public ?int $orderToDeliver = null;
+
+    public string $invoiceReference = '';
+
+    public function updated(string $property): void
     {
-        $this->resetPage();
-    }
-
-    public function updatedStatusFilter()
-    {
-        $this->resetPage();
-    }
-
-    public function updatedPriorityFilter()
-    {
-        $this->resetPage();
-    }
-
-    public function updatedEmployeeFilter()
-    {
-        $this->resetPage();
-    }
-
-    public function sort($column) 
-    {
-        if ($this->sortBy === $column) {
-            $this->sortDirection = $this->sortDirection === 'asc' ? 'desc' : 'asc';
-        } else {
-            $this->sortBy = $column;
-            $this->sortDirection = 'asc';
+        if (in_array($property, ['search', 'statusFilter', 'companyFilter', 'dateRange', 'view'], true) || str_starts_with($property, 'dateRange')) {
+            $this->resetPage();
+            $this->selected = [];
         }
     }
 
-    public function openApprovalModal(Order $order)
+    public function sort(string $column): void
     {
-        $this->selectedOrder = $order;
-        $this->showApprovalModal = true;
-    }
-
-    public function closeApprovalModal()
-    {
-        $this->showApprovalModal = false;
-        $this->selectedOrder = null;
-    }
-
-    public function openRejectionModal(Order $order)
-    {
-        $this->selectedOrder = $order;
-        $this->rejectionReason = '';
-        $this->showRejectionModal = true;
-    }
-
-    public function closeRejectionModal()
-    {
-        $this->showRejectionModal = false;
-        $this->selectedOrder = null;
-        $this->rejectionReason = '';
-    }
-
-    public function approveOrder()
-    {
-        if (!$this->selectedOrder || !$this->selectedOrder->canBeApproved()) {
-            Flux::toast(
-                heading: 'Error',
-                text: 'No se puede aprobar este pedido',
-                variant: 'error',
-                position: 'top-right'
-            );
+        if (! in_array($column, self::SORTABLE, true)) {
             return;
         }
 
-        $this->selectedOrder->approve(auth()->user());
-
-        Flux::toast(
-            heading: 'Pedido aprobado',
-            text: 'El pedido ha sido aprobado exitosamente',
-            variant: 'success',
-            position: 'top-right'
-        );
-
-        $this->closeApprovalModal();
+        $this->sortDirection = $this->sortBy === $column && $this->sortDirection === 'asc' ? 'desc' : 'asc';
+        $this->sortBy = $column;
     }
 
-    public function rejectOrder()
+    public function showStatus(string $status): void
     {
-        $this->validate([
-            'rejectionReason' => 'required|string|min:10',
-        ], [
-            'rejectionReason.required' => 'La razón del rechazo es obligatoria',
-            'rejectionReason.min' => 'La razón debe tener al menos 10 caracteres',
-        ]);
-
-        if (!$this->selectedOrder || !$this->selectedOrder->canBeRejected()) {
-            Flux::toast(
-                heading: 'Error',
-                text: 'No se puede rechazar este pedido',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        $this->selectedOrder->reject(auth()->user(), $this->rejectionReason);
-
-        Flux::toast(
-            heading: 'Pedido rechazado',
-            text: 'El pedido ha sido rechazado',
-            variant: 'success',
-            position: 'top-right'
-        );
-
-        $this->closeRejectionModal();
+        $this->statusFilter = $status;
+        $this->view = 'list';
+        $this->resetPage();
     }
 
-    public function deliverOrder(Order $order)
+    public function clearFilters(): void
     {
-        if (!$order->canBeDelivered()) {
-            Flux::toast(
-                heading: 'Error',
-                text: 'No se puede marcar como entregado este pedido',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
+        $this->reset(['search', 'statusFilter', 'companyFilter', 'dateRange']);
+        $this->resetPage();
+    }
+
+    /**
+     * @return array{search: string, status: string, company: string, from: ?string, to: ?string}
+     */
+    private function filters(): array
+    {
+        return [
+            'search' => $this->search,
+            'status' => $this->statusFilter,
+            'company' => $this->companyFilter,
+            'from' => $this->dateRange['start'] ?? null,
+            'to' => $this->dateRange['end'] ?? null,
+        ];
+    }
+
+    public function approve(Order $order): void
+    {
+        $this->runTransition(fn () => $order->approve(auth()->user()), "Pedido {$order->order_number} aprobado.");
+    }
+
+    public function markReady(Order $order): void
+    {
+        $this->runTransition(fn () => $order->markReady(auth()->user()), "Pedido {$order->order_number} listo para entregar.");
+    }
+
+    public function openDeliver(int $orderId): void
+    {
+        $this->orderToDeliver = $orderId;
+        $this->invoiceReference = (string) Order::find($orderId)?->invoice_reference;
+        Flux::modal('deliver-order')->show();
+    }
+
+    public function deliver(): void
+    {
+        $this->validate(['invoiceReference' => 'nullable|string|max:50']);
+        $order = Order::findOrFail($this->orderToDeliver);
+
+        $this->runTransition(fn () => $order->deliver(auth()->user(), $this->invoiceReference ?: null), "Pedido {$order->order_number} entregado.");
+        Flux::modal('deliver-order')->close();
+    }
+
+    /**
+     * @param  'approve'|'ready'|'deliver'  $action
+     */
+    public function bulk(string $action): void
+    {
+        $orders = Order::whereIn('id', $this->selected)->get();
+        $done = 0;
+        $failed = [];
+
+        foreach ($orders as $order) {
+            try {
+                match ($action) {
+                    'approve' => $order->approve(auth()->user()),
+                    'ready' => $order->markReady(auth()->user()),
+                    'deliver' => $order->deliver(auth()->user()),
+                };
+                $done++;
+            } catch (InvalidArgumentException $exception) {
+                $failed[] = "{$order->order_number}: {$exception->getMessage()}";
+            }
         }
 
-        $order->deliver();
+        $this->selected = [];
+        unset($this->board, $this->summary);
 
         Flux::toast(
-            heading: 'Pedido entregado',
-            text: 'El pedido ha sido marcado como entregado',
-            variant: 'success',
-            position: 'top-right'
+            variant: $failed === [] ? 'success' : 'warning',
+            heading: "{$done} pedidos actualizados",
+            text: $failed === [] ? null : implode(' ', array_slice($failed, 0, 3)),
         );
+    }
+
+    private function runTransition(callable $action, string $message): void
+    {
+        try {
+            $action();
+            Flux::toast(variant: 'success', text: $message);
+        } catch (InvalidArgumentException $exception) {
+            Flux::toast(variant: 'danger', heading: 'No se pudo actualizar', text: $exception->getMessage());
+        }
+
+        unset($this->board, $this->summary);
     }
 
     public function export()
     {
-        return Excel::download(
-            new OrdersExport(
-                $this->search,
-                $this->statusFilter,
-                $this->priorityFilter,
-                $this->employeeFilter,
-                $this->sortBy,
-                $this->sortDirection
-            ),
-            'pedidos-' . now()->format('d-m-Y h:i a') . '.xlsx'
-        );
+        return Excel::download(new OrdersExport($this->filters()), 'pedidos-'.now()->format('Y-m-d').'.xlsx');
     }
 
-    public function getOrdersProperty()
+    #[Computed]
+    public function orders()
     {
-        $query = Order::with(['employee', 'category', 'items.product', 'approver', 'rejector']);
-        
-        if ($this->sortBy) {
-            $query->orderBy($this->sortBy, $this->sortDirection);
-        }
-        
-        $query->when($this->search, function ($query) {
-            $query->where('order_number', 'like', "%{$this->search}%")
-                ->orWhereHas('employee', function ($q) {
-                    $q->where('name', 'like', "%{$this->search}%");
-                });
-        });
+        return Order::query()
+            ->with(['employee:id,name,code,department,company_id', 'employee.company:id,name'])
+            ->withCount('items')
+            ->filtered($this->filters())
+            ->orderBy(in_array($this->sortBy, self::SORTABLE, true) ? $this->sortBy : 'created_at', $this->sortDirection === 'asc' ? 'asc' : 'desc')
+            ->paginate(25);
+    }
 
-        $query->when($this->statusFilter, function ($query) {
-            $query->where('status', $this->statusFilter);
-        });
+    /**
+     * Pedidos abiertos agrupados por estado para el tablero (los más antiguos primero).
+     */
+    #[Computed]
+    public function board()
+    {
+        return Order::query()
+            ->with(['employee:id,name,department'])
+            ->withCount('items')
+            ->filtered([...$this->filters(), 'status' => null])
+            ->whereIn('status', ['pending', 'approved', 'ready'])
+            ->oldest()
+            ->get()
+            ->groupBy('status');
+    }
 
-        $query->when($this->priorityFilter, function ($query) {
-            $query->where('priority', $this->priorityFilter);
-        });
+    /**
+     * @return array<string, mixed>
+     */
+    #[Computed]
+    public function summary(): array
+    {
+        $counts = Order::whereIn('status', ['pending', 'approved', 'ready'])
+            ->selectRaw('status, count(*) as total, sum(total) as amount')
+            ->groupBy('status')
+            ->get()
+            ->keyBy('status');
 
-        $query->when($this->employeeFilter, function ($query) {
-            $query->where('employee_id', $this->employeeFilter);
-        });
-        
-        return $query->paginate($this->perPage);
+        return [
+            'pending' => (int) ($counts['pending']->total ?? 0),
+            'approved' => (int) ($counts['approved']->total ?? 0),
+            'ready' => (int) ($counts['ready']->total ?? 0),
+            'deliveredThisMonth' => (float) Order::where('status', 'delivered')->where('delivered_at', '>=', now()->startOfMonth())->sum('total'),
+            'oldestPending' => Order::where('status', 'pending')->min('created_at'),
+        ];
+    }
+
+    /**
+     * Lista de preparación: unidades por producto de los pedidos aprobados (por preparar).
+     */
+    #[Computed]
+    public function pickingList()
+    {
+        return OrderItem::query()
+            ->whereHas('order', fn ($order) => $order->where('status', 'approved'))
+            ->where('status', '!=', 'cancelled')
+            ->with('product:id,code,name,presentation')
+            ->get()
+            ->groupBy('product_id')
+            ->map(fn ($items) => [
+                'product' => $items->first()->product,
+                'name' => $items->first()->displayName(),
+                'quantity' => $items->sum(fn ($item) => $item->effectiveQuantity()),
+                'orders' => $items->pluck('order_id')->unique()->count(),
+            ])
+            ->sortBy('name')
+            ->values();
     }
 
     public function with(): array
     {
         return [
-            'employees' => Employee::where('active', true)->orderBy('name')->get(),
             'statusOptions' => Order::getStatusOptions(),
-            'priorityOptions' => Order::getPriorityOptions(),
-            'employeesWithPendingOrders' => Employee::where('active', true)
-                ->whereHas('orders', function ($query) {
-                    $query->where('status', 'pending');
-                })
-                ->with(['orders' => function ($query) {
-                    $query->where('status', 'pending')->latest();
-                }])
-                ->orderBy('name')
-                ->get(),
-            'employeesWithApprovedOrders' => Employee::where('active', true)
-                ->whereHas('orders', function ($query) {
-                    $query->where('status', 'approved');
-                })
-                ->with(['orders' => function ($query) {
-                    $query->where('status', 'approved')->latest();
-                }])
-                ->orderBy('name')
-                ->get(),
-            'employeesAvailableForOrders' => Employee::where('active', true)
-                ->whereDoesntHave('orders', function ($query) {
-                    $query->whereIn('status', ['pending', 'approved']);
-                })
-                ->count(),
+            'companies' => Company::orderBy('name')->get(['id', 'name']),
         ];
     }
 }; ?>
 
 <div>
-    <div class="md:flex md:justify-between items-center">
-        <div class="">
-            <flux:heading size="xl">{{ __('Order Management') }}</flux:heading>
-            <flux:subheading>{{ __('Employee order administration and approval') }}</flux:subheading>
+    <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+            <flux:heading size="xl" level="1">Pedidos</flux:heading>
+            <flux:text class="mt-1">
+                @if($this->summary['oldestPending'])
+                    El pedido pendiente más antiguo tiene {{ \Illuminate\Support\Carbon::parse($this->summary['oldestPending'])->diffForHumans(syntax: \Carbon\CarbonInterface::DIFF_ABSOLUTE) }} esperando.
+                @else
+                    No hay pedidos pendientes de aprobar.
+                @endif
+            </flux:text>
         </div>
-        <div class="flex gap-2">
-            <flux:button icon="plus" href="{{ route('orders.create') }}" variant="primary" size="sm">{{ __('Create Order') }}</flux:button>
-            <flux:separator vertical />
-            <flux:button wire:click="export" icon="document-arrow-down" variant="outline" size="sm">{{ __('Export Excel') }}</flux:button>
+        <div class="flex flex-wrap gap-2">
+            <flux:modal.trigger name="picking-list">
+                <flux:button icon="clipboard-document-check">Lista de preparación</flux:button>
+            </flux:modal.trigger>
+            <flux:button icon="arrow-down-tray" wire:click="export">Exportar</flux:button>
+            <flux:button :href="route('orders.create')" variant="primary" icon="plus" wire:navigate>Nuevo pedido</flux:button>
         </div>
     </div>
 
-    <flux:separator class="mt-4 mb-6"/>
-
-    <!-- Employee Status Overview -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-        <!-- Available Employees -->
-        <flux:card>
-            <div class="flex items-center gap-3">
-                <div class="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.user-plus class="h-6 w-6 text-green-600" />
-                </div>
+    {{-- Resumen --}}
+    <div class="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        @foreach([
+            ['label' => 'Por aprobar', 'value' => $this->summary['pending'], 'status' => 'pending', 'icon' => 'clock'],
+            ['label' => 'Por preparar', 'value' => $this->summary['approved'], 'status' => 'approved', 'icon' => 'archive-box'],
+            ['label' => 'Listos para entregar', 'value' => $this->summary['ready'], 'status' => 'ready', 'icon' => 'hand-raised'],
+        ] as $card)
+            <button type="button" wire:click="showStatus('{{ $card['status'] }}')" class="flex items-center gap-3 rounded-xl border border-zinc-200 bg-white p-4 text-start hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-900">
+                <flux:icon :icon="$card['icon']" class="size-6 text-zinc-400" />
                 <div>
-                    <flux:text class="font-bold text-2xl text-green-600">{{ $employeesAvailableForOrders }}</flux:text>
-                    <flux:text size="sm" class="text-gray-600">{{ __('Available employees') }}</flux:text>
+                    <p class="text-2xl font-semibold tabular-nums">{{ $card['value'] }}</p>
+                    <p class="text-xs text-zinc-500">{{ $card['label'] }}</p>
                 </div>
+            </button>
+        @endforeach
+        <div class="flex items-center gap-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900">
+            <flux:icon.banknotes class="size-6 text-zinc-400" />
+            <div>
+                <p class="text-2xl font-semibold tabular-nums">RD$ {{ number_format($this->summary['deliveredThisMonth'], 0) }}</p>
+                <p class="text-xs text-zinc-500">Entregado este mes</p>
             </div>
-        </flux:card>
-
-        <!-- Employees with Pending Orders -->
-        <flux:card>
-            <div class="flex items-center gap-3">
-                <div class="w-12 h-12 bg-yellow-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.clock class="h-6 w-6 text-yellow-600" />
-                </div>
-                <div>
-                    <flux:text class="font-bold text-2xl text-yellow-600">{{ $employeesWithPendingOrders->count() }}</flux:text>
-                    <flux:text size="sm" class="text-gray-600">{{ __('Pending orders') }}</flux:text>
-                </div>
-            </div>
-        </flux:card>
-
-        <!-- Employees with Approved Orders -->
-        <flux:card>
-            <div class="flex items-center gap-3">
-                <div class="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.check-circle class="h-6 w-6 text-blue-600" />
-                </div>
-                <div>
-                    <flux:text class="font-bold text-2xl text-blue-600">{{ $employeesWithApprovedOrders->count() }}</flux:text>
-                    <flux:text size="sm" class="text-gray-600">{{ __('Approved orders') }}</flux:text>
-                </div>
-            </div>
-        </flux:card>
+        </div>
     </div>
 
-    <!-- Detailed Employees with Active Orders -->
-    {{-- @if($employeesWithPendingOrders->count() > 0)
-        <flux:card class="mb-6">
-            <div class="flex items-start gap-3">
-                <div class="w-10 h-10 bg-yellow-100 rounded-lg flex items-center justify-center flex-shrink-0">
-                    <flux:icon.information-circle class="h-5 w-5 text-yellow-600" />
-                </div>
-                <div class="flex-1 min-w-0">
-                    <flux:heading size="lg" class="text-yellow-800 mb-3">
-                        Integrantes con Pedidos Pendientes
-                    </flux:heading>
-                    <flux:text size="sm" class="text-yellow-700 mb-4">
-                        Estos integrantes tienen pedidos pendientes que requieren aprobación inmediata.
-                    </flux:text>
-                    
-                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                        @foreach($employeesWithPendingOrders as $employee)
-                            <div class="p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
-                                <div class="flex items-center justify-between mb-2">
-                                    <flux:text class="font-medium text-yellow-900 truncate">
-                                        {{ $employee->name }}
-                                    </flux:text>
-                                    <flux:badge :color="$employee->orders->first()->getStatusColor()" size="sm">
-                                        {{ $employee->orders->first()::getStatusOptions()[$employee->orders->first()->status] }}
-                                    </flux:badge>
-                                </div>
-                                <div class="space-y-1">
-                                    <flux:text size="xs" class="text-yellow-700">
-                                        Departamento: {{ $employee->department }}
-                                    </flux:text>
-                                    <flux:text size="xs" class="text-yellow-700">
-                                        Pedido: {{ $employee->orders->first()->order_number }}
-                                    </flux:text>
-                                    <flux:text size="xs" class="text-yellow-700">
-                                        Total: ${{ number_format($employee->orders->first()->total, 2) }}
-                                    </flux:text>
-                                    <flux:text size="xs" class="text-yellow-700">
-                                        Fecha: {{ $employee->orders->first()->order_date->format('d/m/Y') }}
-                                    </flux:text>
-                                </div>
-                                <div class="mt-2 pt-2 border-t border-yellow-300">
-                                    <flux:button 
-                                        variant="ghost" 
-                                        size="xs" 
-                                        href="{{ route('orders.view', $employee->orders->first()->id) }}"
-                                        class="w-full text-yellow-800 hover:bg-yellow-200"
-                                    >
-                                        Ver Detalles
-                                    </flux:button>
-                                </div>
-                            </div>
-                        @endforeach
-                    </div>
-                </div>
-            </div>
-        </flux:card>
-    @endif --}}
+    {{-- Filtros --}}
+    <div class="mb-4 flex flex-wrap items-center gap-3">
+        <flux:radio.group wire:model.live="view" variant="segmented" size="sm">
+            <flux:radio value="board" icon="view-columns" label="Tablero" />
+            <flux:radio value="list" icon="list-bullet" label="Lista" />
+        </flux:radio.group>
 
-    <!-- Detailed Employees with Approved Orders -->
-    {{-- @if($employeesWithApprovedOrders->count() > 0)
-        <flux:card class="mb-6">
-            <div class="flex items-start gap-3">
-                <div class="w-10 h-10 bg-blue-100 rounded-lg flex items-center justify-center flex-shrink-0">
-                    <flux:icon.check-circle class="h-5 w-5 text-blue-600" />
-                </div>
-                <div class="flex-1 min-w-0">
-                    <flux:heading size="lg" class="text-blue-800 mb-3">
-                        Integrantes con Pedidos Aprobados
-                    </flux:heading>
-                    <flux:text size="sm" class="text-blue-700 mb-4">
-                        Estos integrantes tienen pedidos aprobados listos para entrega.
-                    </flux:text>
-                    
-                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                        @foreach($employeesWithApprovedOrders as $employee)
-                            <div class="p-3 bg-blue-50 border border-blue-200 rounded-lg">
-                                <div class="flex items-center justify-between mb-2">
-                                    <flux:text class="font-medium text-blue-900 truncate">
-                                        {{ $employee->name }}
-                                    </flux:text>
-                                    <flux:badge :color="$employee->orders->first()->getStatusColor()" size="sm">
-                                        {{ $employee->orders->first()::getStatusOptions()[$employee->orders->first()->status] }}
-                                    </flux:badge>
-                                </div>
-                                <div class="space-y-1">
-                                    <flux:text size="xs" class="text-blue-700">
-                                        Departamento: {{ $employee->department }}
-                                    </flux:text>
-                                    <flux:text size="xs" class="text-blue-700">
-                                        Pedido: {{ $employee->orders->first()->order_number }}
-                                    </flux:text>
-                                    <flux:text size="xs" class="text-blue-700">
-                                        Total: ${{ number_format($employee->orders->first()->total, 2) }}
-                                    </flux:text>
-                                    <flux:text size="xs" class="text-blue-700">
-                                        Aprobado: {{ $employee->orders->first()->approved_at->format('d/m/Y') }}
-                                    </flux:text>
-                                </div>
-                                <div class="mt-2 pt-2 border-t border-blue-300">
-                                    <flux:button 
-                                        variant="ghost" 
-                                        size="xs" 
-                                        href="{{ route('orders.view', $employee->orders->first()->id) }}"
-                                        class="w-full text-blue-800 hover:bg-blue-200"
-                                    >
-                                        Ver Detalles
-                                    </flux:button>
-                                </div>
-                            </div>
-                        @endforeach
-                    </div>
-                </div>
-            </div>
-        </flux:card>
-    @endif --}}
+        <flux:input wire:model.live.debounce.300ms="search" icon="magnifying-glass" placeholder="Pedido, integrante, código, cédula o factura" class="min-w-64 flex-1" clearable />
 
-    <!-- Filtros -->
-    <flux:card class="mb-6">
-        <div class="flex items-center justify-between mb-4">
-            <flux:heading size="lg">Filtros</flux:heading>
-            <flux:text size="sm" class="text-gray-500">{{ $this->orders->total() }} pedido(s)</flux:text>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-4">
-            <flux:input 
-                wire:model.live="search" 
-                icon="magnifying-glass" 
-                placeholder="Buscar pedidos..." 
-                label="Buscar"
-            />
-            <flux:select wire:model.live="statusFilter" variant="listbox" placeholder="Estado" label="Estado" clearable>
-                <flux:select.option value="">Todos los estados</flux:select.option>
-                @foreach($statusOptions as $key => $status)
-                    <flux:select.option value="{{ $key }}">{{ $status }}</flux:select.option>
+        @if($view === 'list')
+            <flux:select wire:model.live="statusFilter" variant="listbox" placeholder="Estado" class="max-w-48" clearable>
+                <flux:select.option value="sold">Vendidos (aprobados, listos, entregados)</flux:select.option>
+                @foreach($statusOptions as $value => $label)
+                    <flux:select.option value="{{ $value }}">{{ $label }}</flux:select.option>
                 @endforeach
             </flux:select>
-            <flux:select wire:model.live="priorityFilter" variant="listbox" placeholder="Prioridad" label="Prioridad" clearable>
-                <flux:select.option value="">Todas las prioridades</flux:select.option>
-                @foreach($priorityOptions as $key => $priority)
-                    <flux:select.option value="{{ $key }}">{{ $priority }}</flux:select.option>
-                @endforeach
-            </flux:select>
-            <flux:select wire:model.live="employeeFilter" variant="listbox" placeholder="Integrante" label="Integrante" searchable clearable>
-                <flux:select.option value="">Todos los integrantes</flux:select.option>
-                @foreach($employees as $employee)
-                    <flux:select.option value="{{ $employee->id }}">{{ $employee->name }}</flux:select.option>
-                @endforeach
-            </flux:select>
-        </div>
-    </flux:card>
+        @endif
 
-    <!-- Tabla de Pedidos -->
-    <flux:table :paginate="$this->orders">
-        <flux:table.columns>
-            <flux:table.column sortable :sorted="$sortBy === 'order_number'" :direction="$sortDirection" wire:click="sort('order_number')">
-                Número
-            </flux:table.column>
-            <flux:table.column>Integrante</flux:table.column>
-            <flux:table.column sortable :sorted="$sortBy === 'order_date'" :direction="$sortDirection" wire:click="sort('order_date')">
-                Fecha
-            </flux:table.column>
-            <flux:table.column>Items</flux:table.column>
-            <flux:table.column sortable :sorted="$sortBy === 'total'" :direction="$sortDirection" wire:click="sort('total')">
-                Total
-            </flux:table.column>
-            <flux:table.column>Prioridad</flux:table.column>
-            <flux:table.column>Estado</flux:table.column>
-            <flux:table.column>Acciones</flux:table.column>
-        </flux:table.columns>
-
-        <flux:table.rows>
-            @foreach ($this->orders as $order)
-                <flux:table.row>
-                    <flux:table.cell>
-                        <div class="flex items-center gap-2">
-                            <flux:badge variant="pill" color="blue" size="sm">{{ $order->order_number }}</flux:badge>
-                            @if(!$order->isWithinPurchaseLimit())
-                                <flux:icon.exclamation-triangle class="w-4 h-4 text-orange-500" title="Excede límite de compra" />
-                            @endif
-                        </div>
-                    </flux:table.cell>
-                    
-                    <flux:table.cell>
-                        <div class="flex items-center gap-3">
-                            <div class="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
-                                <flux:text size="xs" class="font-bold text-blue-600">
-                                    {{ strtoupper(substr($order->employee->name, 0, 2)) }}
-                                </flux:text>
-                            </div>
-                            <div>
-                                <flux:text class="font-medium">{{ $order->employee->name }}</flux:text>
-                                <flux:text size="sm" class="text-gray-500">{{ $order->employee->department }}</flux:text>
-                            </div>
-                        </div>
-                    </flux:table.cell>
-
-                    <flux:table.cell>
-                        <div>
-                            <flux:text>{{ $order->order_date->format('d/m/Y') }}</flux:text>
-                            <flux:text size="sm" class="text-gray-500 block">{{ $order->created_at->format('h:i A') }}</flux:text>
-                        </div>
-                    </flux:table.cell>
-
-                    <flux:table.cell>
-                        <div class="flex items-center gap-2">
-                            <flux:icon.cube class="w-4 h-4 text-gray-600" />
-                            <span>{{ $order->items->count() }} item(s)</span>
-                            <flux:text size="sm" class="text-gray-500">({{ $order->getTotalQuantity() }} unidades)</flux:text>
-                        </div>
-                    </flux:table.cell>
-
-                    <flux:table.cell>
-                        <div class="flex items-center gap-2">
-                            <flux:icon.currency-dollar class="w-4 h-4 text-green-600" />
-                            <span class="font-medium">${{ number_format($order->total, 2) }}</span>
-                        </div>
-                    </flux:table.cell>
-
-                    <flux:table.cell>
-                        <flux:badge :color="$order->getPriorityColor()" size="sm">
-                            {{ $order::getPriorityOptions()[$order->priority] }}
-                        </flux:badge>
-                    </flux:table.cell>
-
-                    <flux:table.cell>
-                        <div class="space-y-1">
-                            <flux:badge :color="$order->getStatusColor()" size="sm">
-                                {{ $order::getStatusOptions()[$order->status] }}
-                            </flux:badge>
-                            @if($order->status === 'rejected' && $order->rejector)
-                                <flux:text size="xs" class="text-red-600 block">
-                                    Rechazado por: {{ $order->rejector->name }}
-                                </flux:text>
-                                @if($order->rejected_at)
-                                    <flux:text size="xs" class="text-gray-500 block">
-                                        {{ $order->rejected_at->format('d/m/Y h:i A') }}
-                                    </flux:text>
-                                @endif
-                            @endif
-                            @if($order->status === 'approved' && $order->approver)
-                                <flux:text size="xs" class="text-green-600 block">
-                                    Aprobado por: {{ $order->approver->name }}
-                                </flux:text>
-                                @if($order->approved_at)
-                                    <flux:text size="xs" class="text-gray-500 block">
-                                        {{ $order->approved_at->format('d/m/Y h:i A') }}
-                                    </flux:text>
-                                @endif
-                            @endif
-                        </div>
-                    </flux:table.cell>
-
-                    <flux:table.cell>
-                        <flux:dropdown>
-                            <flux:button variant="ghost" size="sm" icon="ellipsis-horizontal" inset="top bottom" />
-                            <flux:menu>
-                                <flux:menu.item icon="eye" href="{{ route('orders.view', $order->id) }}">
-                                    Ver Detalles
-                                </flux:menu.item>
-                                
-                                @if($order->canBeApproved())
-                                    <flux:menu.separator />
-                                    <flux:menu.item icon="check" wire:click="openApprovalModal({{ $order->id }})">
-                                        Aprobar
-                                    </flux:menu.item>
-                                    <flux:menu.item icon="x-mark" variant="danger" wire:click="openRejectionModal({{ $order->id }})">
-                                        Rechazar
-                                    </flux:menu.item>
-                                @endif
-
-                                @if($order->canBeDelivered())
-                                    <flux:menu.separator />
-                                    <flux:menu.item icon="truck" wire:click="deliverOrder({{ $order->id }})">
-                                        Marcar Entregado
-                                    </flux:menu.item>
-                                @endif
-                            </flux:menu>
-                        </flux:dropdown>
-                    </flux:table.cell>
-                </flux:table.row>
+        <flux:select wire:model.live="companyFilter" variant="listbox" placeholder="Empresa" class="max-w-48" clearable>
+            @foreach($companies as $company)
+                <flux:select.option value="{{ $company->id }}">{{ $company->name }}</flux:select.option>
             @endforeach
-        </flux:table.rows>
-    </flux:table>
+        </flux:select>
 
-    <!-- Modal de Aprobación -->
-    <flux:modal name="approval-modal" :open="$showApprovalModal" wire:model="showApprovalModal">
-        <div class="space-y-6">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-green-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.check class="h-5 w-5 text-green-600" />
-                </div>
-                <div>
-                    <flux:heading size="lg">Aprobar Pedido</flux:heading>
-                    @if($selectedOrder)
-                        <flux:subheading>¿Aprobar el pedido {{ $selectedOrder->order_number }}?</flux:subheading>
-                    @endif
-                </div>
+        <flux:date-picker wire:model.live="dateRange" mode="range" with-presets placeholder="Fechas" class="max-w-64" clearable />
+
+        @if($search || $statusFilter || $companyFilter || ! empty($dateRange['start']))
+            <flux:button variant="ghost" size="sm" icon="x-mark" wire:click="clearFilters">Limpiar</flux:button>
+        @endif
+    </div>
+
+    @if($view === 'board')
+        {{-- Tablero --}}
+        <flux:kanban class="overflow-x-auto pb-4">
+            @foreach(['pending' => 'Por aprobar', 'approved' => 'Por preparar', 'ready' => 'Listos para entregar'] as $status => $label)
+                @php($orders = $this->board->get($status, collect()))
+                <flux:kanban.column class="w-80 shrink-0">
+                    <flux:kanban.column.header :heading="$label" :count="$orders->count()" />
+                    <flux:kanban.column.cards>
+                        @forelse($orders as $order)
+                            <flux:kanban.card wire:key="card-{{ $order->id }}">
+                                <x-slot name="header">
+                                    <flux:badge size="sm" :color="$order->getStatusColor()">{{ $order->order_number }}</flux:badge>
+                                    <flux:spacer />
+                                    <span class="text-xs text-zinc-400">{{ $order->created_at->diffForHumans(short: true) }}</span>
+                                </x-slot>
+
+                                <a href="{{ route('orders.view', $order->id) }}" wire:navigate class="block">
+                                    <p class="font-medium text-zinc-900 dark:text-white">{{ $order->employee?->name }}</p>
+                                    <p class="text-xs text-zinc-500">{{ $order->employee?->department }}</p>
+                                    <p class="mt-2 text-sm">
+                                        <span class="font-semibold tabular-nums">RD$ {{ number_format($order->total, 2) }}</span>
+                                        <span class="text-zinc-500">· {{ $order->items_count }} {{ $order->items_count === 1 ? 'producto' : 'productos' }}</span>
+                                    </p>
+                                    @if($order->notes)
+                                        <p class="mt-1 line-clamp-2 text-xs text-zinc-500 italic">“{{ $order->notes }}”</p>
+                                    @endif
+                                </a>
+
+                                <x-slot name="footer">
+                                    @if($status === 'pending')
+                                        <flux:button size="xs" :href="route('orders.view', $order->id)" wire:navigate>Revisar</flux:button>
+                                        <flux:button size="xs" variant="primary" icon="check" wire:click="approve({{ $order->id }})">Aprobar</flux:button>
+                                    @elseif($status === 'approved')
+                                        <flux:button size="xs" variant="primary" icon="archive-box" wire:click="markReady({{ $order->id }})">Marcar listo</flux:button>
+                                    @else
+                                        <flux:button size="xs" variant="primary" icon="truck" wire:click="openDeliver({{ $order->id }})">Entregar</flux:button>
+                                    @endif
+                                </x-slot>
+                            </flux:kanban.card>
+                        @empty
+                            <p class="px-2 py-6 text-center text-sm text-zinc-400">Sin pedidos</p>
+                        @endforelse
+                    </flux:kanban.column.cards>
+                </flux:kanban.column>
+            @endforeach
+        </flux:kanban>
+    @else
+        {{-- Lista --}}
+        @if($selected !== [])
+            <div class="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-brand-50 px-4 py-2 dark:bg-brand-950">
+                <flux:text class="font-medium">{{ count($selected) }} seleccionados</flux:text>
+                <flux:spacer />
+                <flux:button size="sm" icon="check" wire:click="bulk('approve')">Aprobar</flux:button>
+                <flux:button size="sm" icon="archive-box" wire:click="bulk('ready')">Marcar listos</flux:button>
+                <flux:button size="sm" icon="truck" wire:click="bulk('deliver')">Entregar</flux:button>
+                <flux:button size="sm" variant="ghost" icon="x-mark" wire:click="$set('selected', [])" aria-label="Limpiar selección" />
             </div>
+        @endif
 
-            @if($selectedOrder)
-                <div class="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                    <div class="grid grid-cols-2 gap-4 text-sm">
-                        <div>
-                            <flux:text class="font-medium">Integrante:</flux:text>
-                            <flux:text>{{ $selectedOrder->employee->name }}</flux:text>
-                        </div>
-                        <div>
-                            <flux:text class="font-medium">Total:</flux:text>
-                            <flux:text>${{ number_format($selectedOrder->total, 2) }}</flux:text>
-                        </div>
-                        <div>
-                            <flux:text class="font-medium">Items:</flux:text>
-                            <flux:text>{{ $selectedOrder->items->count() }} productos</flux:text>
-                        </div>
-                        <div>
-                            <flux:text class="font-medium">Prioridad:</flux:text>
-                            <flux:badge :color="$selectedOrder->getPriorityColor()" size="sm">
-                                {{ $selectedOrder::getPriorityOptions()[$selectedOrder->priority] }}
-                            </flux:badge>
-                        </div>
-                    </div>
-                </div>
-            @endif
+        <flux:checkbox.group wire:model.live="selected">
+            <flux:table :paginate="$this->orders">
+                <flux:table.columns>
+                    <flux:table.column class="w-8"><flux:checkbox.all /></flux:table.column>
+                    <flux:table.column sortable :sorted="$sortBy === 'order_number'" :direction="$sortDirection" wire:click="sort('order_number')">Pedido</flux:table.column>
+                    <flux:table.column>Integrante</flux:table.column>
+                    <flux:table.column sortable :sorted="$sortBy === 'created_at'" :direction="$sortDirection" wire:click="sort('created_at')">Fecha</flux:table.column>
+                    <flux:table.column align="end">Productos</flux:table.column>
+                    <flux:table.column align="end" sortable :sorted="$sortBy === 'total'" :direction="$sortDirection" wire:click="sort('total')">Total</flux:table.column>
+                    <flux:table.column>Estado</flux:table.column>
+                    <flux:table.column>Factura ERP</flux:table.column>
+                </flux:table.columns>
+                <flux:table.rows>
+                    @forelse($this->orders as $order)
+                        <flux:table.row :key="$order->id">
+                            <flux:table.cell><flux:checkbox value="{{ $order->id }}" aria-label="Seleccionar {{ $order->order_number }}" /></flux:table.cell>
+                            <flux:table.cell>
+                                <a href="{{ route('orders.view', $order->id) }}" wire:navigate class="font-medium text-brand-700 hover:underline dark:text-brand-300">{{ $order->order_number }}</a>
+                            </flux:table.cell>
+                            <flux:table.cell>
+                                <span class="block font-medium">{{ $order->employee?->name }}</span>
+                                <span class="text-xs text-zinc-500">{{ collect([$order->employee?->code, $order->employee?->company?->name])->filter()->implode(' · ') }}</span>
+                            </flux:table.cell>
+                            <flux:table.cell class="whitespace-nowrap text-zinc-600 dark:text-zinc-400">{{ $order->created_at->format('d/m/Y h:i A') }}</flux:table.cell>
+                            <flux:table.cell align="end" class="tabular-nums">{{ $order->items_count }}</flux:table.cell>
+                            <flux:table.cell align="end" class="font-medium tabular-nums">RD$ {{ number_format($order->total, 2) }}</flux:table.cell>
+                            <flux:table.cell><flux:badge size="sm" :color="$order->getStatusColor()">{{ $order->getStatusText() }}</flux:badge></flux:table.cell>
+                            <flux:table.cell class="text-zinc-500">{{ $order->invoice_reference ?? '—' }}</flux:table.cell>
+                        </flux:table.row>
+                    @empty
+                        <flux:table.row>
+                            <flux:table.cell colspan="8" class="py-12 text-center text-zinc-500">No hay pedidos con estos filtros.</flux:table.cell>
+                        </flux:table.row>
+                    @endforelse
+                </flux:table.rows>
+            </flux:table>
+        </flux:checkbox.group>
+    @endif
 
-            <div class="flex justify-end gap-3">
-                <flux:button type="button" variant="ghost" wire:click="closeApprovalModal">
-                    Cancelar
-                </flux:button>
-                <flux:button variant="primary" wire:click="approveOrder">
-                    Aprobar Pedido
-                </flux:button>
+    {{-- Entregar --}}
+    <flux:modal name="deliver-order" class="w-full max-w-sm">
+        <form wire:submit="deliver" class="space-y-5">
+            <div>
+                <flux:heading size="lg">Entregar pedido</flux:heading>
+                <flux:text class="mt-1">Confirma que el integrante recibió su pedido.</flux:text>
             </div>
-        </div>
+            <flux:input wire:model="invoiceReference" label="Factura o NCF del ERP" placeholder="Opcional" />
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">Cancelar</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="primary" icon="truck">Confirmar entrega</flux:button>
+            </div>
+        </form>
     </flux:modal>
 
-    <!-- Modal de Rechazo -->
-    <flux:modal name="rejection-modal" :open="$showRejectionModal" wire:model="showRejectionModal">
-        <div class="space-y-6">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-red-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.x-mark class="h-5 w-5 text-red-600" />
-                </div>
+    {{-- Lista de preparación --}}
+    <flux:modal name="picking-list" class="w-full max-w-2xl">
+        <div class="space-y-4" id="picking-list">
+            <div class="flex items-start justify-between gap-4">
                 <div>
-                    <flux:heading size="lg">Rechazar Pedido</flux:heading>
-                    @if($selectedOrder)
-                        <flux:subheading>Rechazar el pedido {{ $selectedOrder->order_number }}</flux:subheading>
-                    @endif
+                    <flux:heading size="lg">Lista de preparación</flux:heading>
+                    <flux:text>Unidades a separar de los {{ $this->summary['approved'] }} pedidos aprobados · {{ now()->format('d/m/Y h:i A') }}</flux:text>
                 </div>
+                <flux:button size="sm" icon="printer" x-on:click="window.print()" class="print:hidden">Imprimir</flux:button>
             </div>
-
-            <div>
-                <flux:textarea 
-                    wire:model="rejectionReason" 
-                    label="Razón del rechazo" 
-                    placeholder="Explica por qué se rechaza este pedido..."
-                    rows="4"
-                />
-                @error('rejectionReason') 
-                    <flux:error>{{ $message }}</flux:error>
-                @enderror
-            </div>
-
-            <div class="flex justify-end gap-3">
-                <flux:button type="button" variant="ghost" wire:click="closeRejectionModal">
-                    Cancelar
-                </flux:button>
-                <flux:button variant="danger" wire:click="rejectOrder">
-                    Rechazar Pedido
-                </flux:button>
-            </div>
+            <flux:table>
+                <flux:table.columns>
+                    <flux:table.column>Código</flux:table.column>
+                    <flux:table.column>Producto</flux:table.column>
+                    <flux:table.column align="end">Pedidos</flux:table.column>
+                    <flux:table.column align="end">Unidades</flux:table.column>
+                </flux:table.columns>
+                <flux:table.rows>
+                    @forelse($this->pickingList as $line)
+                        <flux:table.row>
+                            <flux:table.cell class="text-zinc-500">{{ $line['product']?->code }}</flux:table.cell>
+                            <flux:table.cell>
+                                {{ $line['name'] }}
+                                @if($line['product']?->presentation)
+                                    <span class="block text-xs text-zinc-500">{{ $line['product']->presentation }}</span>
+                                @endif
+                            </flux:table.cell>
+                            <flux:table.cell align="end" class="tabular-nums">{{ $line['orders'] }}</flux:table.cell>
+                            <flux:table.cell align="end" class="text-base font-semibold tabular-nums">{{ $line['quantity'] }}</flux:table.cell>
+                        </flux:table.row>
+                    @empty
+                        <flux:table.row>
+                            <flux:table.cell colspan="4" class="py-8 text-center text-zinc-500">No hay pedidos aprobados por preparar.</flux:table.cell>
+                        </flux:table.row>
+                    @endforelse
+                </flux:table.rows>
+            </flux:table>
         </div>
     </flux:modal>
 </div>

@@ -78,16 +78,16 @@ class ExtractProductCategories extends Command
 
         foreach ($products as $product) {
             $processed++;
-            $description = strtolower($product->description);
+            $description = strtolower($product->name);
             $categoryFound = false;
 
             foreach ($categoryMapping as $keyword => $categoryName) {
                 if (str_contains($description, $keyword)) {
                     $category = ProductCategory::where('name', $categoryName)->first();
-                    
+
                     if ($category) {
                         $product->update(['product_category_id' => $category->id]);
-                        $this->line("✓ Producto '{$product->description}' asignado a categoría '{$categoryName}'");
+                        $this->line("✓ Producto '{$product->name}' asignado a categoría '{$categoryName}'");
                         $categorized++;
                         $categoryFound = true;
                         break;
@@ -95,14 +95,14 @@ class ExtractProductCategories extends Command
                 }
             }
 
-            if (!$categoryFound) {
-                $this->line("- Producto '{$product->description}' sin categoría asignada");
+            if (! $categoryFound) {
+                $this->line("- Producto '{$product->name}' sin categoría asignada");
             }
         }
 
         $this->info("Procesados: {$processed} productos");
         $this->info("Categorizados: {$categorized} productos");
-        $this->info("Sin categoría: " . ($processed - $categorized) . " productos");
+        $this->info('Sin categoría: '.($processed - $categorized).' productos');
 
         return Command::SUCCESS;
     }

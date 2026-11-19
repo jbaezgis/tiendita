@@ -3,61 +3,91 @@
 namespace App\Exports;
 
 use App\Models\Order;
-use App\Models\Employee;
-use Illuminate\Contracts\View\View;
-use Maatwebsite\Excel\Concerns\FromView;
+use App\Models\OrderItem;
+use Illuminate\Database\Eloquent\Builder;
+use Maatwebsite\Excel\Concerns\FromQuery;
+use Maatwebsite\Excel\Concerns\ShouldAutoSize;
+use Maatwebsite\Excel\Concerns\WithColumnFormatting;
+use Maatwebsite\Excel\Concerns\WithHeadings;
+use Maatwebsite\Excel\Concerns\WithMapping;
+use Maatwebsite\Excel\Concerns\WithTitle;
+use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
 
-class OrdersExport implements FromView
+/**
+ * Detalle de pedidos (una fila por línea) con los mismos filtros del listado del admin.
+ * Los montos se exportan como números para poder sumarlos en Excel.
+ */
+class OrdersExport implements FromQuery, ShouldAutoSize, WithColumnFormatting, WithHeadings, WithMapping, WithTitle
 {
-    protected $search;
-    protected $statusFilter;
-    protected $priorityFilter;
-    protected $employeeFilter;
-    protected $sortBy;
-    protected $sortDirection;
+    /**
+     * @param  array{search?: ?string, status?: ?string, company?: int|string|null, from?: ?string, to?: ?string}  $filters
+     */
+    public function __construct(private array $filters = []) {}
 
-    public function __construct($search = '', $statusFilter = '', $priorityFilter = '', $employeeFilter = '', $sortBy = 'created_at', $sortDirection = 'desc')
+    public function query(): Builder
     {
-        $this->search = $search;
-        $this->statusFilter = $statusFilter;
-        $this->priorityFilter = $priorityFilter;
-        $this->employeeFilter = $employeeFilter;
-        $this->sortBy = $sortBy;
-        $this->sortDirection = $sortDirection;
+        return OrderItem::query()
+            ->with(['order.employee.company', 'order.approver', 'product.brand', 'product.category'])
+            ->whereHas('order', fn (Builder $order) => $order->filtered($this->filters))
+            ->orderBy('order_id')
+            ->orderBy('id');
+    }
+
+    public function title(): string
+    {
+        return 'Pedidos';
+    }
+
+    public function headings(): array
+    {
+        return [
+            'Pedido', 'Fecha', 'Estado', 'Código integrante', 'Cédula', 'Integrante', 'Empresa', 'Departamento',
+            'Código producto', 'Producto', 'Marca', 'Categoría', 'Cant. pedida', 'Cant. aprobada', 'Precio (ITBIS incl.)',
+            'Tipo ITBIS', 'ITBIS', 'Subtotal', 'Costo unitario', 'Cuotas', 'Factura ERP', 'Aprobado por',
+        ];
     }
 
     /**
-     * @return \Illuminate\Support\Collection
+     * @param  OrderItem  $item
      */
-    public function view(): View
+    public function map($item): array
     {
-        $query = Order::with(['employee', 'category', 'items.product', 'approver', 'rejector']);
-        
-        if ($this->sortBy) {
-            $query->orderBy($this->sortBy, $this->sortDirection);
-        }
-        
-        $query->when($this->search, function ($query) {
-            $query->where('order_number', 'like', "%{$this->search}%")
-                ->orWhereHas('employee', function ($q) {
-                    $q->where('name', 'like', "%{$this->search}%");
-                });
-        });
+        $order = $item->order;
+        $employee = $order->employee;
 
-        $query->when($this->statusFilter, function ($query) {
-            $query->where('status', $this->statusFilter);
-        });
-
-        $query->when($this->priorityFilter, function ($query) {
-            $query->where('priority', $this->priorityFilter);
-        });
-
-        $query->when($this->employeeFilter, function ($query) {
-            $query->where('employee_id', $this->employeeFilter);
-        });
-
-        return view('exports.orders', [
-            'orders' => $query->get(),
-        ]);
+        return [
+            $order->order_number,
+            $order->created_at->format('Y-m-d H:i'),
+            Order::getStatusOptions()[$order->status] ?? $order->status,
+            $employee?->code,
+            $employee?->cedula,
+            $employee?->name,
+            $employee?->company?->name,
+            $employee?->department,
+            $item->product?->code,
+            $item->displayName(),
+            $item->product?->brand?->name,
+            $item->product?->category?->name,
+            $item->quantity,
+            $item->approved_quantity,
+            (float) $item->price,
+            $item->tax_type?->label(),
+            (float) $item->tax_amount,
+            (float) $item->subtotal,
+            $item->unit_cost !== null ? (float) $item->unit_cost : null,
+            $order->installments,
+            $order->invoice_reference,
+            $order->approver?->name,
+        ];
     }
-} 
+
+    public function columnFormats(): array
+    {
+        return [
+            'O' => NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED1,
+            'Q' => NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED1,
+            'R' => NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED1,
+            'S' => NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED1,
+        ];
+    }
+}

@@ -2,9 +2,8 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
-use Illuminate\Database\Seeder;
 use App\Models\StoreConfig;
+use Illuminate\Database\Seeder;
 
 class StoreConfigSeeder extends Seeder
 {
@@ -14,14 +13,10 @@ class StoreConfigSeeder extends Seeder
     public function run(): void
     {
         StoreConfig::create([
-            'is_open' => false,
-            'current_season' => 'Útiles Escolares',
-            'season_start_date' => now()->startOfMonth(),
-            'season_end_date' => now()->endOfMonth()->addMonths(2),
-            'store_opening_date' => null,
-            'store_closing_date' => null,
-            'max_order_amount' => 10000.00,
-            'notes' => 'Configuración inicial de la tienda. Temporada de útiles escolares.',
+            'is_open' => true,
+            'max_order_amount' => null,
+            'purchase_limit_period' => 'order',
+            'max_installments' => 1,
         ]);
 
         $this->command->info('Configuración de la tienda creada exitosamente.');

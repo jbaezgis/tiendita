@@ -7,41 +7,46 @@
         <flux:sidebar sticky stashable class="border-e border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
             <flux:sidebar.toggle class="lg:hidden" icon="x-mark" />
 
-            <a href="{{ route('dashboard') }}" class="me-5 flex items-center space-x-2 rtl:space-x-reverse" wire:navigate>
-                <x-app-logo-icon />
+            <a href="{{ route('dashboard') }}" class="me-5 flex items-center px-2 py-1" wire:navigate>
+                <img src="{{ asset('images/logo-tiendita.png') }}" alt="Tiendita" class="h-7 w-auto dark:brightness-0 dark:invert" />
             </a>
 
+            @php($pendingOrders = \App\Models\Order::where('status', 'pending')->count())
+
             <flux:navlist variant="outline">
-                <flux:navlist.group :heading="__('Platform')" class="grid">
-                    <flux:navlist.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>{{ __('Dashboard') }}</flux:navlist.item>
-                    <flux:navlist.item icon="clipboard-document-list" :href="route('orders.index')" :current="request()->routeIs('orders.*')" wire:navigate>{{ __('Pedidos') }}</flux:navlist.item>
-                    <flux:navlist.item icon="chart-bar" :href="route('reports.products-sales')" :current="request()->routeIs('reports.*')" wire:navigate>{{ __('Reportes') }}</flux:navlist.item>
-                </flux:navlist.group>
-                
-                <flux:navlist.group :heading="__('Administration')" class="grid">
-                    <flux:navlist.item icon="cube" :href="route('products.index')" :current="request()->routeIs('products.*')" wire:navigate>{{ __('Productos') }}</flux:navlist.item>
-                    <flux:navlist.item icon="tag" :href="route('categories.index')" :current="request()->routeIs('categories.*')" wire:navigate>{{ __('Categorías') }}</flux:navlist.item>
-                    <flux:navlist.item icon="cog-6-tooth" :href="route('store-config.index')" :current="request()->routeIs('store-config.*')" wire:navigate>{{ __('Configuración Tienda') }}</flux:navlist.item>
-                    <flux:navlist.item icon="users" :href="route('employees.index')" :current="request()->routeIs('employees.index')" wire:navigate>{{ __('Integrantes') }}</flux:navlist.item>
-                    <flux:navlist.item icon="archive-box" :href="route('employees.inactivos')" :current="request()->routeIs('employees.inactivos')" wire:navigate>{{ __('Histórico') }}</flux:navlist.item>
+                <flux:navlist.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>Inicio</flux:navlist.item>
+
+                <flux:navlist.group heading="Ventas" class="grid">
+                    <flux:navlist.item icon="clipboard-document-list" :href="route('orders.index')" :current="request()->routeIs('orders.*')" :badge="$pendingOrders ?: null" wire:navigate>Pedidos</flux:navlist.item>
+                    <flux:navlist.item icon="chart-bar" :href="route('reports.sales')" :current="request()->routeIs('reports.sales')" wire:navigate>Reporte de ventas</flux:navlist.item>
+                    <flux:navlist.item icon="banknotes" :href="route('reports.payroll')" :current="request()->routeIs('reports.payroll')" wire:navigate>Descuentos por nómina</flux:navlist.item>
                 </flux:navlist.group>
 
-                <flux:navlist.group :heading="__('Seguridad')" class="grid">
-                    <flux:navlist.item icon="user-group" :href="route('users.index')" :current="request()->routeIs('users.*')" wire:navigate>{{ __('Usuarios') }}</flux:navlist.item>
+                <flux:navlist.group heading="Catálogo" class="grid">
+                    <flux:navlist.item icon="cube" :href="route('products.index')" :current="request()->routeIs('products.*')" wire:navigate>Productos</flux:navlist.item>
+                    <flux:navlist.item icon="tag" :href="route('product-categories.index')" :current="request()->routeIs('product-categories.*')" wire:navigate>Categorías</flux:navlist.item>
+                    <flux:navlist.item icon="bookmark" :href="route('brands.index')" :current="request()->routeIs('brands.*')" wire:navigate>Marcas</flux:navlist.item>
+                </flux:navlist.group>
+
+                <flux:navlist.group heading="Tienda" class="grid">
+                    <flux:navlist.item icon="cog-6-tooth" :href="route('store-config.index')" :current="request()->routeIs('store-config.*')" wire:navigate>Configuración</flux:navlist.item>
+                    <flux:navlist.item icon="scale" :href="route('categories.index')" :current="request()->routeIs('categories.*')" wire:navigate>Límites de compra</flux:navlist.item>
+                    <flux:navlist.item icon="users" :href="route('employees.index')" :current="request()->routeIs('employees.index')" wire:navigate>Integrantes</flux:navlist.item>
+                    <flux:navlist.item icon="archive-box" :href="route('employees.inactivos')" :current="request()->routeIs('employees.inactivos')" wire:navigate>Integrantes inactivos</flux:navlist.item>
+                </flux:navlist.group>
+
+                <flux:navlist.group heading="Seguridad" class="grid">
+                    <flux:navlist.item icon="user-group" :href="route('users.index')" :current="request()->routeIs('users.*')" wire:navigate>Usuarios</flux:navlist.item>
                 </flux:navlist.group>
             </flux:navlist>
 
             <flux:spacer />
-{{-- 
-            <flux:navlist variant="outline">
-                <flux:navlist.item icon="folder-git-2" href="https://github.com/laravel/livewire-starter-kit" target="_blank">
-                {{ __('Repository') }}
-                </flux:navlist.item>
 
-                <flux:navlist.item icon="book-open-text" href="https://laravel.com/docs/starter-kits#livewire" target="_blank">
-                {{ __('Documentation') }}
-                </flux:navlist.item>
-            </flux:navlist> --}}
+            @if(auth()->user()->employee)
+                <flux:navlist variant="outline">
+                    <flux:navlist.item icon="building-storefront" :href="route('public.orders')">Ir a la tienda</flux:navlist.item>
+                </flux:navlist>
+            @endif
 
             <!-- Desktop User Menu -->
             <flux:dropdown class="hidden lg:block" position="bottom" align="start">

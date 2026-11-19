@@ -1,227 +1,156 @@
 <?php
 
-use App\Models\Product;
-use App\Models\Employee;
-use App\Models\Category;
-use App\Models\ProductCategory;
+use App\Exceptions\OrderRuleViolation;
+use App\Models\Brand;
 use App\Models\Order;
-use App\Models\OrderItem;
+use App\Models\Product;
+use App\Models\ProductCategory;
 use App\Models\StoreConfig;
-use Livewire\WithPagination;
-use Livewire\Attributes\Layout;
-use Livewire\Volt\Component;
+use App\Services\Orders\OrderPlacement;
 use Flux\Flux;
+use Livewire\Attributes\Computed;
+use Livewire\Attributes\Layout;
+use Livewire\Attributes\Url;
+use Livewire\Volt\Component;
+use Livewire\WithPagination;
 
+/**
+ * Catálogo y carrito del integrante.
+ *
+ * El carrito guarda solo datos simples por producto (cantidad, precio final y subtotal); los
+ * modelos se cargan aparte en cartProducts. Las reglas de la tienda (límite, existencia, topes,
+ * pedido pendiente) se validan aquí para avisar a tiempo y otra vez en OrderPlacement al enviar.
+ */
 new #[Layout('components.layouts.public')] class extends Component {
     use WithPagination;
 
-    protected $queryString = [
-        'search' => ['except' => ''],
-        'categoryFilter' => ['except' => ''],
-    ];
+    #[Url(except: '')]
+    public string $search = '';
 
-    public $search = '';
-    public $categoryFilter = '';
-    public $perPage = 12;
-    
-    // Cart functionality
-    public $cart = [];
-    public $showCart = false;
-    public $showOrderModal = false;
-    public $showClearCartModal = false;
-    public $showRemoveItemModal = false;
-    public $itemToRemove = null;
-    public $productQuantities = [];
-    public $pendingOrders = 0;
-    
-    // Order form
-    public $priority = 'medium';
-    public $notes = '';
-    
-    // Employee data
+    #[Url(except: '')]
+    public string $categoryFilter = '';
+
+    #[Url(except: '')]
+    public string $brandFilter = '';
+
+    public int $perPage = 24;
+
+    /** @var array<int, array{quantity: int, price: float, subtotal: float}> */
+    public array $cart = [];
+
+    public bool $showClearCartModal = false;
+
+    public bool $showRemoveItemModal = false;
+
+    public ?int $itemToRemove = null;
+
+    public ?int $detailProductId = null;
+
+    public int $pendingOrders = 0;
+
+    public string $notes = '';
+
+    public int $installments = 1;
+
+    public bool $payrollAuthorized = false;
+
     public $employee = null;
 
     public function mount()
     {
-        // Get current authenticated user's employee record
         $this->employee = auth()->user()->employee;
-        
-        if (!$this->employee) {
+
+        if (! $this->employee) {
             return redirect()->route('login')->with('error', 'No tienes permisos para acceder a esta página');
         }
 
-        // Check if user has pending orders
-        $this->pendingOrders = Order::where('employee_id', $this->employee->id)
-            ->whereIn('status', ['pending'])
-            ->count();
-
-        // Verificar si la tienda está abierta
-        if (!StoreConfig::isStoreOpen()) {
-            Flux::toast(
-                heading: 'Tienda Cerrada',
-                text: 'La tienda está cerrada actualmente. No se pueden realizar pedidos.',
-                variant: 'error',
-                position: 'top-right'
-            );
-        }
-
-        // if ($this->pendingOrders > 0) {
-        //     Flux::toast(
-        //         heading: 'Pedido pendiente',
-        //         text: 'Ya tienes un pedido en proceso. No puedes crear otro pedido hasta que se complete el anterior.',
-        //         variant: 'warning',
-        //         position: 'top-right'
-        //     );
-        // }
+        $this->pendingOrders = Order::where('employee_id', $this->employee->id)->whereIn('status', Order::OPEN_STATUSES)->count();
     }
 
-    public function updatedSearch()
+    public function updatedSearch(): void
     {
         $this->resetPage();
     }
 
-    public function updatedCategoryFilter()
+    public function updatedCategoryFilter(): void
+    {
+        $this->resetPage();
+    }
+
+    public function updatedBrandFilter(): void
     {
         $this->resetPage();
     }
 
     public function clearFilters(): void
     {
-        $this->reset(['search', 'categoryFilter']);
+        $this->reset(['search', 'categoryFilter', 'brandFilter']);
         $this->resetPage();
     }
 
-    public function addToCart(Product $product, $quantity = 1)
+    public function addToCart(Product $product, int $quantity = 1): void
     {
-        // Verificar si la tienda está abierta
-        if (!StoreConfig::isStoreOpen()) {
-            Flux::toast(
-                heading: 'Tienda Cerrada',
-                text: 'No se pueden agregar productos mientras la tienda esté cerrada',
-                variant: 'error',
-                position: 'top-right'
-            );
+        $currentQuantity = $this->cart[$product->id]['quantity'] ?? 0;
+
+        if (! $this->canSetQuantity($product, $currentQuantity + $quantity)) {
             return;
         }
 
-        $productId = $product->id;
-        
-        // Check purchase limit before adding to cart
-        $user = auth()->user();
-        $purchaseLimit = $user->category ? $user->category->purchase_limit : null;
-        
-        if ($purchaseLimit) {
-            $newTotal = $this->calculateCartTotal() + ($product->price * $quantity);
-            
-            if ($newTotal > $purchaseLimit) {
-                Flux::toast(
-                    heading: 'Límite excedido',
-                    text: "No puedes agregar este producto. El total excedería tu límite de RD$ " . number_format($purchaseLimit, 2),
-                    variant: 'error',
-                    position: 'top-right'
-                );
-                return;
-            }
-        }
-        
-        if (isset($this->cart[$productId])) {
-            $this->cart[$productId]['quantity'] += $quantity;
-            $this->cart[$productId]['subtotal'] = $this->cart[$productId]['price'] * $this->cart[$productId]['quantity'];
-            
-            Flux::toast(
-                heading: 'Producto actualizado',
-                text: "Se agregaron {$quantity} unidades más de {$product->description}. Total: {$this->cart[$productId]['quantity']} unidades",
-                variant: 'success',
-                position: 'top-right'
-            );
-        } else {
-            $this->cart[$productId] = [
-                'product' => $product,
-                'quantity' => $quantity,
-                'price' => $product->price,
-                'subtotal' => $product->price * $quantity,
-            ];
-            
-            Flux::toast(
-                heading: 'Producto agregado',
-                text: "Se agregó {$product->description} al carrito",
-                variant: 'success',
-                position: 'top-right'
-            );
-        }
+        $this->cart[$product->id] = [
+            'quantity' => $currentQuantity + $quantity,
+            'price' => $product->finalPrice(),
+            'subtotal' => 0,
+        ];
 
         $this->recalculateCart();
+
+        Flux::toast(
+            heading: $currentQuantity > 0 ? 'Producto actualizado' : 'Producto agregado',
+            text: $currentQuantity > 0
+                ? "{$product->name}: {$this->cart[$product->id]['quantity']} unidades"
+                : "Se agregó {$product->name} al carrito",
+            variant: 'success',
+            position: 'top-right'
+        );
     }
 
-    public function addToCartWithQuantity($productId)
+    public function addToCartWithQuantity(int $productId): void
     {
-        // Verificar si la tienda está abierta
-        if (!StoreConfig::isStoreOpen()) {
-            Flux::toast(
-                heading: 'Tienda Cerrada',
-                text: 'No se pueden agregar productos mientras la tienda esté cerrada',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        $quantity = $this->productQuantities[$productId] ?? 1;
         $product = Product::find($productId);
-        
+
         if ($product) {
-            $this->addToCart($product, $quantity);
+            $this->addToCart($product);
         }
     }
 
-    public function updateCartQuantity($productId, $quantity)
+    public function updateCartQuantity(int $productId, int $quantity): void
     {
-        // Verificar si la tienda está abierta
-        if (!StoreConfig::isStoreOpen()) {
-            Flux::toast(
-                heading: 'Tienda Cerrada',
-                text: 'No se pueden modificar productos mientras la tienda esté cerrada',
-                variant: 'error',
-                position: 'top-right'
-            );
+        if (! isset($this->cart[$productId])) {
             return;
         }
 
         if ($quantity <= 0) {
             unset($this->cart[$productId]);
-        } else {
-            // Check purchase limit before updating quantity
-            $user = auth()->user();
-            $purchaseLimit = $user->category ? $user->category->purchase_limit : null;
-            
-            if ($purchaseLimit) {
-                $currentItemTotal = $this->cart[$productId]['subtotal'] ?? 0;
-                $newItemTotal = $this->cart[$productId]['price'] * $quantity;
-                $newTotal = $this->calculateCartTotal() - $currentItemTotal + $newItemTotal;
-                
-                if ($newTotal > $purchaseLimit) {
-                    Flux::toast(
-                        heading: 'Límite excedido',
-                        text: "No puedes aumentar la cantidad. El total excedería tu límite de RD$ " . number_format($purchaseLimit, 2),
-                        variant: 'error',
-                        position: 'top-right'
-                    );
-                    return;
-                }
-            }
-            
-            $this->cart[$productId]['quantity'] = $quantity;
-            $this->cart[$productId]['subtotal'] = $this->cart[$productId]['price'] * $quantity;
+            $this->recalculateCart();
+
+            return;
         }
 
+        $product = Product::find($productId);
+
+        if (! $product || ! $this->canSetQuantity($product, $quantity)) {
+            return;
+        }
+
+        $this->cart[$productId]['quantity'] = $quantity;
         $this->recalculateCart();
     }
 
-    public function removeFromCart($productId)
+    public function removeFromCart(int $productId): void
     {
         unset($this->cart[$productId]);
         $this->recalculateCart();
-        
+
         Flux::toast(
             heading: 'Producto eliminado',
             text: 'El producto fue eliminado del carrito',
@@ -230,43 +159,36 @@ new #[Layout('components.layouts.public')] class extends Component {
         );
     }
 
-    public function clearCart()
+    public function clearCart(): void
     {
         $this->cart = [];
         $this->recalculateCart();
         $this->showClearCartModal = false;
-        
-        Flux::toast(
-            heading: 'Carrito vaciado',
-            text: 'Todos los productos han sido removidos del carrito',
-            variant: 'success',
-            position: 'top-right'
-        );
     }
 
-    public function openClearCartModal()
+    public function openClearCartModal(): void
     {
         $this->showClearCartModal = true;
     }
 
-    public function closeClearCartModal()
+    public function closeClearCartModal(): void
     {
         $this->showClearCartModal = false;
     }
 
-    public function openRemoveItemModal($productId)
+    public function openRemoveItemModal(int $productId): void
     {
         $this->itemToRemove = $productId;
         $this->showRemoveItemModal = true;
     }
 
-    public function closeRemoveItemModal()
+    public function closeRemoveItemModal(): void
     {
         $this->showRemoveItemModal = false;
         $this->itemToRemove = null;
     }
 
-    public function confirmRemoveItem()
+    public function confirmRemoveItem(): void
     {
         if ($this->itemToRemove) {
             $this->removeFromCart($this->itemToRemove);
@@ -274,724 +196,783 @@ new #[Layout('components.layouts.public')] class extends Component {
         }
     }
 
+    public function showProduct(int $productId): void
+    {
+        $this->detailProductId = $productId;
+        unset($this->detailProduct);
+        Flux::modal('product-detail')->show();
+    }
+
+    public function openCart(): void
+    {
+        Flux::modal('cart-modal')->show();
+    }
+
+    public function closeCart(): void
+    {
+        Flux::modal('cart-modal')->close();
+    }
+
+    public function openOrderModal(): void
+    {
+        if (empty($this->cart)) {
+            Flux::toast(heading: 'Carrito vacío', text: 'Agrega productos al carrito antes de crear un pedido', variant: 'error', position: 'top-right');
+
+            return;
+        }
+
+        Flux::modal('cart-modal')->close();
+        Flux::modal('order-modal')->show();
+    }
+
+    public function closeOrderModal(): void
+    {
+        Flux::modal('order-modal')->close();
+    }
+
+    public function createOrder(OrderPlacement $placement)
+    {
+        $this->validate([
+            'notes' => 'nullable|string|max:1000',
+            'installments' => 'required|integer|min:1|max:'.max(1, $this->storeConfig->max_installments),
+            'payrollAuthorized' => 'accepted',
+        ], [
+            'notes.max' => 'Las notas no pueden exceder 1000 caracteres',
+            'installments.max' => 'La cantidad de cuotas no está permitida',
+            'payrollAuthorized.accepted' => 'Debes autorizar el descuento por nómina para enviar el pedido',
+        ]);
+
+        try {
+            $order = $placement->place(
+                $this->employee,
+                collect($this->cart)->map(fn ($item) => $item['quantity'])->all(),
+                auth()->user(),
+                payrollAuthorized: $this->payrollAuthorized,
+                installments: $this->installments,
+                notes: $this->notes,
+            );
+        } catch (OrderRuleViolation $violation) {
+            Flux::toast(heading: $violation->heading, text: $violation->getMessage(), variant: 'error', position: 'top-right');
+
+            return null;
+        }
+
+        $this->reset(['cart', 'notes', 'installments', 'payrollAuthorized']);
+        $this->closeOrderModal();
+
+        Flux::toast(
+            heading: 'Pedido enviado',
+            text: "Tu pedido #{$order->order_number} fue enviado para aprobación",
+            variant: 'success',
+            position: 'top-right'
+        );
+
+        return redirect()->route('public.orders.history');
+    }
+
     /**
-     * Recalcula los subtotales y descarta el caché de las propiedades
-     * computadas.
+     * Valida si el integrante puede tener `$quantity` unidades del producto en el carrito y avisa si no.
+     */
+    private function canSetQuantity(Product $product, int $quantity): bool
+    {
+        if (! StoreConfig::isStoreOpen()) {
+            Flux::toast(heading: 'Tienda cerrada', text: $this->storeConfig->closureMessageForEmployees(), variant: 'error', position: 'top-right');
+
+            return false;
+        }
+
+        if (! $product->is_active) {
+            Flux::toast(heading: 'No disponible', text: "{$product->name} ya no está disponible", variant: 'error', position: 'top-right');
+
+            return false;
+        }
+
+        $maxQuantity = $product->maxOrderableQuantity();
+
+        if ($maxQuantity !== null && $quantity > $maxQuantity) {
+            Flux::toast(
+                heading: $maxQuantity === 0 ? 'Agotado' : 'Cantidad máxima',
+                text: $maxQuantity === 0 ? "{$product->name} está agotado" : "Puedes pedir hasta {$maxQuantity} unidades de {$product->name}",
+                variant: 'warning',
+                position: 'top-right'
+            );
+
+            return false;
+        }
+
+        $purchaseLimit = $this->purchaseLimit;
+
+        if ($purchaseLimit !== null) {
+            $currentSubtotal = $this->cart[$product->id]['subtotal'] ?? 0;
+            $newTotal = $this->calculateCartTotal() - $currentSubtotal + $product->finalPrice() * $quantity;
+
+            if ($newTotal > $purchaseLimit + 0.001) {
+                Flux::toast(
+                    heading: 'Límite excedido',
+                    text: 'No puedes agregar este producto. El total excedería tu límite de RD$ '.number_format($purchaseLimit, 2),
+                    variant: 'error',
+                    position: 'top-right'
+                );
+
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Recalcula los subtotales y descarta el caché de las propiedades computadas.
      *
-     * Livewire memoiza las propiedades computadas durante todo el request: si
-     * una se lee ANTES de mutar el carrito (p. ej. al validar el límite de
-     * compra), la vista recibiría ese valor viejo y el total quedaría un paso
-     * atrás. Hay que llamar a este método después de cualquier cambio.
+     * Livewire memoiza las propiedades computadas durante todo el request: si una se lee ANTES de
+     * mutar el carrito (p. ej. al validar el límite de compra), la vista recibiría ese valor viejo y
+     * el total quedaría un paso atrás. Hay que llamar a este método después de cualquier cambio.
      */
     private function recalculateCart(): void
     {
         foreach ($this->cart as &$item) {
-            $item['subtotal'] = $item['price'] * $item['quantity'];
+            $item['subtotal'] = round($item['price'] * $item['quantity'], 2);
         }
         unset($item);
 
-        unset($this->cartTotal, $this->cartCount, $this->remainingAmount, $this->isNearLimit);
+        unset($this->cartTotal, $this->cartCount, $this->remainingAmount, $this->isNearLimit, $this->cartProducts);
     }
 
-    /**
-     * Total del carrito sin pasar por el caché de Livewire. Úsalo dentro de los
-     * métodos que mutan el carrito; la vista debe usar $this->cartTotal.
-     */
     private function calculateCartTotal(): float
     {
         return (float) collect($this->cart)->sum('subtotal');
     }
 
-    public function getCartTotalProperty()
+    #[Computed]
+    public function storeConfig(): StoreConfig
+    {
+        return StoreConfig::getCurrentConfig();
+    }
+
+    /**
+     * Lo que el integrante puede gastar en este pedido (límite de su categoría menos lo ya
+     * consumido en el mes si el límite es mensual); null si no tiene límite.
+     */
+    #[Computed]
+    public function purchaseLimit(): ?float
+    {
+        return app(OrderPlacement::class)->remainingLimit($this->employee);
+    }
+
+    #[Computed]
+    public function cartTotal(): float
     {
         return $this->calculateCartTotal();
     }
 
-    public function getCartCountProperty()
+    #[Computed]
+    public function cartCount(): int
     {
-        return collect($this->cart)->sum('quantity');
+        return (int) collect($this->cart)->sum('quantity');
     }
 
-    public function getRemainingAmountProperty()
+    #[Computed]
+    public function remainingAmount(): ?float
     {
-        $user = auth()->user();
-        $purchaseLimit = $user->category ? $user->category->purchase_limit : null;
-        
-        if (!$purchaseLimit) {
-            return null;
-        }
-        
-        return $purchaseLimit - $this->cartTotal;
+        return $this->purchaseLimit === null ? null : $this->purchaseLimit - $this->cartTotal;
     }
 
-    public function getIsNearLimitProperty()
+    #[Computed]
+    public function isNearLimit(): bool
     {
-        $user = auth()->user();
-        $purchaseLimit = $user->category ? $user->category->purchase_limit : null;
-        
-        if (!$purchaseLimit) {
+        if (! $this->purchaseLimit) {
             return false;
         }
-        
-        $remainingAmount = $this->remainingAmount;
-        $tenPercentOfLimit = $purchaseLimit * 0.1;
-        
-        return $remainingAmount > 0 && $remainingAmount <= $tenPercentOfLimit;
+
+        return $this->remainingAmount > 0 && $this->remainingAmount <= $this->purchaseLimit * 0.1;
     }
 
-    public function toggleCart()
+    /**
+     * @return \Illuminate\Support\Collection<int, Product>
+     */
+    #[Computed]
+    public function cartProducts()
     {
-        $this->showCart = !$this->showCart;
-        Flux::modal('cart-modal')->show();
+        return Product::with('media')->whereIn('id', array_keys($this->cart))->get()->keyBy('id');
     }
 
-    public function openCart()
+    #[Computed]
+    public function detailProduct(): ?Product
     {
-        // $this->showCart = true;
-        Flux::modal('cart-modal')->show();
+        return $this->detailProductId
+            ? Product::with(['media', 'brand', 'category'])->find($this->detailProductId)
+            : null;
     }
 
-    public function closeCart()
+    #[Computed]
+    public function products()
     {
-        // $this->showCart = false;
-        Flux::modal('cart-modal')->close();
-    }
-
-    public function openOrderModal()
-    {
-        if (empty($this->cart)) {
-            Flux::toast(
-                heading: 'Carrito vacío',
-                text: 'Agrega productos al carrito antes de crear un pedido',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        Flux::modal('order-modal')->show();
-    }
-
-    public function closeOrderModal()
-    {
-        Flux::modal('order-modal')->close();
-        $this->priority = 'medium';
-        $this->notes = '';
-    }
-
-    public function createOrder()
-    {
-        // Verificar si la tienda está abierta
-        if (!StoreConfig::isStoreOpen()) {
-            Flux::toast(
-                heading: 'Tienda Cerrada',
-                text: 'No se pueden crear pedidos mientras la tienda esté cerrada',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        if (empty($this->cart)) {
-            Flux::toast(
-                heading: 'Error',
-                text: 'El carrito está vacío',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        // Check if user has pending orders
-        $pendingOrders = Order::where('employee_id', $this->employee->id)
-            ->whereIn('status', ['pending'])
-            ->count();
-
-        if ($pendingOrders > 0) {
-            Flux::toast(
-                heading: 'Pedido pendiente',
-                text: 'Ya tienes un pedido en proceso. No puedes crear otro pedido hasta que se complete el anterior.',
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        // Check purchase limit
-        $user = auth()->user();
-        $purchaseLimit = $user->category ? $user->category->purchase_limit : null;
-        
-        if ($purchaseLimit && $this->cartTotal > $purchaseLimit) {
-            Flux::toast(
-                heading: 'Límite excedido',
-                text: "Tu límite de compra es RD$ " . number_format($purchaseLimit, 2) . ". El total de tu carrito es RD$ " . number_format($this->cartTotal, 2),
-                variant: 'error',
-                position: 'top-right'
-            );
-            return;
-        }
-
-        $this->validate([
-            'priority' => 'required|in:low,medium,high,urgent',
-            'notes' => 'nullable|string|max:1000',
-        ], [
-            'priority.required' => 'La prioridad es obligatoria',
-            'priority.in' => 'La prioridad seleccionada no es válida',
-            'notes.max' => 'Las notas no pueden exceder 1000 caracteres',
-        ]);
-
-        // Calculate totals
-        $subtotal = $this->cartTotal;
-        $total = $subtotal;
-
-        // Create the order
-        $order = Order::create([
-            'employee_id' => $this->employee->id,
-            'category_id' => $user->category_id,
-            'order_date' => now()->toDateString(),
-            'subtotal' => $subtotal,
-            'total' => $total,
-            'priority' => $this->priority,
-            'notes' => $this->notes,
-            'status' => 'pending',
-        ]);
-
-        // Create order items
-        foreach ($this->cart as $item) {
-            OrderItem::create([
-                'order_id' => $order->id,
-                'product_id' => $item['product']->id,
-                'quantity' => $item['quantity'],
-                'price' => $item['price'],
-                'subtotal' => $item['subtotal'],
-                'status' => 'pending',
-            ]);
-        }
-
-        // Clear cart and close modal
-        $this->clearCart();
-        $this->closeOrderModal();
-
-        Flux::toast(
-            heading: 'Pedido creado',
-            text: "Tu pedido #{$order->order_number} ha sido enviado para aprobación",
-            variant: 'success',
-            position: 'top-right'
-        );
-
-        // Redirect to orders history
-        return redirect()->route('public.orders.history');
-    }
-
-    public function getProductsProperty()
-    {
-        $query = Product::query()->where('is_active', true);
-        
-        $query->when($this->search, function ($query) {
-            $query->where('description', 'like', "%{$this->search}%")
-                ->orWhere('code', 'like', "%{$this->search}%");
-        });
-
-        $query->when($this->categoryFilter, function ($query) {
-            $query->where('product_category_id', $this->categoryFilter);
-        });
-        
-        return $query->orderBy('description')->paginate($this->perPage);
+        return Product::query()
+            ->available()
+            ->with(['media', 'brand'])
+            ->when($this->search, function ($query) {
+                $query->where(function ($query) {
+                    $query->where('name', 'like', "%{$this->search}%")
+                        ->orWhere('code', 'like', "%{$this->search}%")
+                        ->orWhere('barcode', $this->search);
+                });
+            })
+            ->when($this->categoryFilter, fn ($query) => $query->where('product_category_id', $this->categoryFilter))
+            ->when($this->brandFilter, fn ($query) => $query->where('brand_id', $this->brandFilter))
+            ->orderByDesc('is_featured')
+            ->orderBy('name')
+            ->paginate($this->perPage);
     }
 
     public function with(): array
     {
         return [
-            'categories' => Category::orderBy('code')->get(),
-            'productCategories' => ProductCategory::where('is_active', true)->orderBy('name')->get(),
+            'productCategories' => ProductCategory::where('is_active', true)->whereHas('products', fn ($query) => $query->available())->orderBy('name')->get(),
+            'brands' => Brand::where('is_active', true)->whereHas('products', fn ($query) => $query->available())->orderBy('name')->get(),
         ];
     }
 }; ?>
 
-<div>
-    <x-public-header>
-        <flux:button
-            variant="ghost"
-            href="{{ route('public.orders.history') }}"
-            icon="clipboard-document-list"
-            wire:navigate
-        >
-            Mis Pedidos
-        </flux:button>
+@php
+    $storeIsOpen = \App\Models\StoreConfig::isStoreOpen();
+    $purchaseLimit = $this->purchaseLimit;
+    $cartTotal = $this->cartTotal;
+    $limitState = match (true) {
+        $purchaseLimit && $cartTotal > $purchaseLimit => 'exceeded',
+        $this->isNearLimit => 'near',
+        default => 'ok',
+    };
+@endphp
 
-        <flux:button variant="primary" color="blue" wire:click="openCart" class="relative" icon="shopping-cart">
-            Carrito
+<div class="{{ empty($cart) ? 'pb-16 md:pb-0' : 'pb-40 md:pb-28' }}">
+    <x-public-header active="store">
+        <flux:button
+            variant="primary"
+            wire:click="openCart"
+            icon="shopping-cart"
+            class="relative"
+            aria-label="Abrir carrito"
+        >
+            <span class="hidden sm:inline">Carrito</span>
             @if($this->cartCount > 0)
-                <span class="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center">
+                <span class="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1 text-xs font-semibold text-white ring-2 ring-white">
                     {{ $this->cartCount }}
                 </span>
             @endif
         </flux:button>
     </x-public-header>
 
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <!-- Store Status Callout -->
-        @if(!StoreConfig::isStoreOpen())
-            <flux:callout variant="danger" icon="exclamation-triangle" class="mb-6">
-                <flux:callout.heading>Tienda Cerrada</flux:callout.heading>
+    <main class="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
+        @if(! $storeIsOpen)
+            <flux:callout variant="danger" icon="lock-closed" class="mb-5">
+                <flux:callout.heading>Tienda cerrada temporalmente</flux:callout.heading>
                 <flux:callout.text>
-                    La tienda está cerrada actualmente. No se pueden realizar nuevos pedidos.
-                    Los pedidos existentes permanecen visibles en el historial.
+                    {{ $this->storeConfig->closureMessageForEmployees() }} Tus pedidos anteriores siguen disponibles en Mis Pedidos.
                 </flux:callout.text>
             </flux:callout>
-        @else
-            {{-- <flux:callout variant="success" icon="check-circle" class="mb-6">
-                <flux:callout.heading>Tienda Abierta</flux:callout.heading>
-                <flux:callout.text>
-                    La tienda está abierta. Puedes realizar pedidos normalmente.
-                </flux:callout.text>
-            </flux:callout> --}}
         @endif
 
-        {{-- pedido pendiente --}}
         @if($pendingOrders > 0)
-            <flux:callout variant="warning" icon="clock" class="mb-8">
-                <flux:callout.heading>Pedido pendiente</flux:callout.heading>
-                <flux:callout.text>Tu pedido está pendiente de aprobación. Por favor, espera a que sea aprobado para poder verlo en el historial de pedidos.</flux:callout.text>
+            <flux:callout variant="warning" icon="clock" class="mb-5">
+                <flux:callout.heading>Tienes un pedido pendiente</flux:callout.heading>
+                <flux:callout.text>Podrás crear otro cuando el actual sea aprobado o entregado.</flux:callout.text>
                 <x-slot name="actions">
-                    <flux:button>Ir a mis pedidos</flux:button>
+                    <flux:button size="sm" href="{{ route('public.orders.history') }}" wire:navigate>Ver mis pedidos</flux:button>
                 </x-slot>
             </flux:callout>
         @endif
-        <!-- Filtros -->
-        <div class="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-            <flux:input
-                wire:model.live.debounce.300ms="search"
-                icon="magnifying-glass"
-                placeholder="Buscar productos..."
-                class="flex-1"
-                clearable
-            />
-            <flux:select
-                wire:model.live="categoryFilter"
-                variant="listbox"
-                searchable
-                placeholder="Todas las categorías"
-                class="sm:w-64"
-            >
-                <flux:select.option value="">Todas las categorías</flux:select.option>
-                @foreach($productCategories as $category)
-                    <flux:select.option value="{{ $category->id }}">{{ $category->name }}</flux:select.option>
+
+        {{-- Búsqueda y categorías --}}
+        <div class="space-y-3">
+            <div class="flex gap-2">
+                <flux:input
+                    wire:model.live.debounce.300ms="search"
+                    type="search"
+                    icon="magnifying-glass"
+                    placeholder="Buscar por nombre o código..."
+                    aria-label="Buscar productos"
+                    class="flex-1"
+                    clearable
+                />
+                @if($brands->count() > 1)
+                    <flux:select wire:model.live="brandFilter" aria-label="Filtrar por marca" class="max-w-36 sm:max-w-48">
+                        <flux:select.option value="">Todas las marcas</flux:select.option>
+                        @foreach($brands as $brand)
+                            <flux:select.option value="{{ $brand->id }}">{{ $brand->name }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                @endif
+            </div>
+
+            <div class="scrollbar-none -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0" role="group" aria-label="Filtrar por categoría">
+                @foreach($productCategories->map(fn ($category) => ['id' => (string) $category->id, 'name' => $category->name])->prepend(['id' => '', 'name' => 'Todo']) as $chip)
+                    @php($isSelected = (string) $categoryFilter === $chip['id'])
+                    <button
+                        type="button"
+                        wire:click="$set('categoryFilter', '{{ $chip['id'] }}')"
+                        aria-pressed="{{ $isSelected ? 'true' : 'false' }}"
+                        @class([
+                            'min-h-10 shrink-0 rounded-full border px-4 text-sm font-medium whitespace-nowrap transition-colors',
+                            'border-brand-700 bg-brand-700 text-white' => $isSelected,
+                            'border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300' => ! $isSelected,
+                        ])
+                    >
+                        {{ $chip['name'] }}
+                    </button>
                 @endforeach
-            </flux:select>
+            </div>
         </div>
 
-        <div class="mb-4 flex items-center justify-between gap-3">
+        <div class="mt-4 mb-3 flex min-h-8 items-center justify-between gap-3">
             <flux:text size="sm" class="text-zinc-500">
                 {{ $this->products->total() }} producto{{ $this->products->total() === 1 ? '' : 's' }}
             </flux:text>
 
-            @if($search !== '' || $categoryFilter !== '')
+            @if($search !== '' || $categoryFilter !== '' || $brandFilter !== '')
                 <flux:button size="xs" variant="ghost" icon="x-mark" wire:click="clearFilters">
                     Limpiar filtros
                 </flux:button>
             @endif
         </div>
 
-        <!-- Products Grid -->
-        <div class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4 mb-8">
-            @foreach ($this->products as $product)
-                <div class="flex flex-col h-full rounded-lg border {{ isset($cart[$product->id]) ? 'border-2 border-blue-500 shadow-sm' : 'border-gray-200' }} bg-white overflow-hidden relative">
-                    
+        {{-- Productos --}}
+        @if($this->products->isEmpty())
+            <div class="rounded-2xl border border-dashed border-zinc-300 bg-white px-6 py-14 text-center">
+                <flux:icon.magnifying-glass class="mx-auto size-10 text-zinc-300" />
+                <p class="mt-3 font-semibold text-zinc-900">No encontramos productos</p>
+                <p class="mt-1 text-sm text-zinc-500">Prueba con otra palabra o elige otra categoría.</p>
+            </div>
+        @else
+            <div class="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+                @foreach ($this->products as $product)
+                    @php($inCart = $cart[$product->id] ?? null)
+                    @php($imageUrl = $product->mainImageUrl('thumb'))
+                    @php($isOutOfStock = $product->isOutOfStock())
+                    <article
+                        wire:key="product-{{ $product->id }}"
+                        @class([
+                            'flex flex-col overflow-hidden rounded-2xl border bg-white transition-shadow',
+                            'border-brand-600 shadow-md shadow-brand-700/10 ring-1 ring-brand-600' => $inCart,
+                            'border-zinc-200 hover:shadow-sm' => ! $inCart,
+                        ])
+                    >
+                        {{--
+                            El icono queda de fondo como respaldo: getFirstMediaUrl() devuelve una URL mientras
+                            exista el registro en `media`, aunque el archivo ya no esté en disco. Si la imagen
+                            falla, se elimina y queda el icono en lugar del recuadro roto del navegador.
+                        --}}
+                        <button
+                            type="button"
+                            wire:click="showProduct({{ $product->id }})"
+                            class="relative grid aspect-square place-items-center bg-white"
+                            aria-label="Ver detalles de {{ $product->name }}"
+                        >
+                            <flux:icon.photo class="size-10 text-zinc-300" />
 
-                    @if(isset($cart[$product->id]))
-                        <div class="absolute top-2 right-2 z-10">
-                            <flux:button 
-                                size="xs" 
-                                icon="trash" 
-                                variant="danger"
-                                wire:click.stop="openRemoveItemModal({{ $product->id }})"
-                                class="w-8 h-8 p-0 shadow-sm"
-                            />
-                        </div>
-                    @endif
-                    <div class="flex-1">
-                        <div class="aspect-square bg-gray-100 flex items-center justify-center overflow-hidden relative">
-                            {{--
-                                El icono queda de fondo como respaldo: getFirstMediaUrl() devuelve
-                                una URL mientras exista el registro en `media`, aunque el archivo
-                                ya no esté en disco. Si la imagen falla, se elimina y queda el icono
-                                en lugar del recuadro roto del navegador.
-                            --}}
-                            <flux:icon.cube class="h-12 w-12 text-gray-400" />
-
-                            @if($product->getFirstMediaUrl('images'))
-                                <img src="{{ $product->getFirstMediaUrl('images') }}"
-                                     alt="{{ $product->description }}"
-                                     loading="lazy"
-                                     onerror="this.remove()"
-                                     class="absolute inset-0 w-full h-full object-cover">
+                            @if($imageUrl)
+                                <img
+                                    src="{{ $imageUrl }}"
+                                    alt=""
+                                    loading="lazy"
+                                    decoding="async"
+                                    onerror="this.remove()"
+                                    @class(['absolute inset-0 aspect-square size-full object-contain p-2', 'opacity-50 grayscale' => $isOutOfStock])
+                                >
                             @endif
 
-                            <div class="absolute bottom-2 left-2 z-10">
-                                @if($product->category?->name === 'Cuadernos')
-                                    <flux:badge variant="solid" color="blue" size="sm">
-                                        El diseño puede variar.
-                                    </flux:badge>
-                                @endif
-                            </div>
-                        </div>
-                        
-                        <div class="p-3">
-                            <flux:text class="font-medium mb-2 text-sm sm:text-base">{{ $product->description }}</flux:text>
-                            
-                            <div class="text-right mb-3">
-                                <flux:text class="font-bold text-lg text-blue-600">
-                                    RD$ {{ number_format($product->price, 2) }}
-                                </flux:text>
-                            </div>
+                            @if($inCart)
+                                <span class="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-brand-700 px-2 py-0.5 text-[11px] font-semibold text-white">
+                                    <flux:icon.check variant="micro" />
+                                    En carrito
+                                </span>
+                            @elseif($isOutOfStock)
+                                <span class="absolute top-2 left-2 rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] font-semibold text-white">Agotado</span>
+                            @elseif($product->isLowStock())
+                                <span class="absolute top-2 left-2 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Quedan {{ $product->stock }}</span>
+                            @elseif($product->is_featured)
+                                <span class="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-brand-100 px-2 py-0.5 text-[11px] font-semibold text-brand-700">
+                                    <flux:icon.star variant="micro" />
+                                    Destacado
+                                </span>
+                            @endif
+                        </button>
 
-                            <!-- Quantity Controls -->
-                            <div class="">
-                                @if(isset($cart[$product->id]))
-                                    <div class="flex justify-between items-center gap-2">
-                                        <flux:button 
-                                            size="xs" 
-                                            icon="minus" 
-                                            variant="ghost"
-                                            wire:click.stop="updateCartQuantity({{ $product->id }}, {{ $cart[$product->id]['quantity'] - 1 }})"
-                                            class="w-8 h-8 p-0"
-                                        />
-                                        <flux:text class="font-medium text-sm min-w-[2rem] text-center">
-                                            {{ $cart[$product->id]['quantity'] }}
-                                        </flux:text>
-                                        <flux:button 
-                                            size="xs" 
-                                            icon="plus" 
-                                            variant="ghost"
-                                            wire:click.stop="updateCartQuantity({{ $product->id }}, {{ $cart[$product->id]['quantity'] + 1 }})"
-                                            class="w-8 h-8 p-0"
-                                        />
-                                    </div>
-                                    
-                                @else
-                                    <flux:button 
-                                        size="sm" 
-                                        icon="plus" 
-                                        variant="primary"
-                                        wire:click.stop="addToCartWithQuantity({{ $product->id }})"
-                                        class="flex-1 w-full"
-                                    >
-                                        Agregar
-                                    </flux:button>
-                                @endif
-                            </div>
+                        <div class="px-3 pt-3">
+                            @if($product->brand)
+                                <p class="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">{{ $product->brand->name }}</p>
+                            @endif
+                            <h3 class="line-clamp-2 min-h-10 text-sm leading-5 font-medium text-zinc-900">
+                                {{ $product->name }}
+                            </h3>
+                            @if($product->presentation)
+                                <p class="truncate text-xs text-zinc-500">{{ $product->presentation }}</p>
+                            @endif
                         </div>
-                    </div>
-                </div>
-            @endforeach
-        </div>
 
-        <!-- Pagination -->
-        <div class="mt-6 mb-24 sm:mb-20">
+                        <p class="px-3 pt-1 text-base font-bold text-brand-700">
+                            RD$ {{ number_format($product->finalPrice(), 2) }}
+                        </p>
+
+                        <footer class="mt-auto p-3">
+                            @if($inCart)
+                                <div class="flex items-center justify-between rounded-xl bg-brand-50">
+                                    <flux:button
+                                        variant="subtle"
+                                        icon="minus"
+                                        class="size-11!"
+                                        wire:click.stop="updateCartQuantity({{ $product->id }}, {{ $inCart['quantity'] - 1 }})"
+                                        aria-label="Quitar una unidad de {{ $product->name }}"
+                                    />
+                                    <span class="min-w-8 text-center font-semibold text-brand-800" aria-live="polite">
+                                        {{ $inCart['quantity'] }}
+                                    </span>
+                                    <flux:button
+                                        variant="subtle"
+                                        icon="plus"
+                                        class="size-11!"
+                                        wire:click.stop="updateCartQuantity({{ $product->id }}, {{ $inCart['quantity'] + 1 }})"
+                                        aria-label="Agregar una unidad de {{ $product->name }}"
+                                    />
+                                </div>
+                            @else
+                                <flux:button
+                                    variant="primary"
+                                    icon="plus"
+                                    class="h-11 w-full"
+                                    wire:click.stop="addToCartWithQuantity({{ $product->id }})"
+                                    :disabled="! $storeIsOpen || $isOutOfStock"
+                                >
+                                    {{ $isOutOfStock ? 'Agotado' : 'Agregar' }}
+                                </flux:button>
+                            @endif
+                        </footer>
+                    </article>
+                @endforeach
+            </div>
+        @endif
+
+        <div class="mt-6">
             {{ $this->products->links() }}
         </div>
-    </div>
+    </main>
 
-    @if(!empty($cart))
-        <div class="fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg p-3 sm:p-4 z-50">
-            <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
-                <div class="flex-1">
-                    <flux:heading size="lg" class="text-center sm:text-left">
-                        Total: RD$ {{ number_format($this->cartTotal, 2) }}
-                    </flux:heading>
-                    <flux:text size="sm" class="text-gray-600 text-center sm:text-left">
-                        {{ $this->cartCount }} productos en el carrito
-                    </flux:text>
-                </div>
-                @php
-                    $user = auth()->user();
-                    $purchaseLimit = $user->category ? $user->category->purchase_limit : null;
-                    $pendingOrders = \App\Models\Order::where('employee_id', $this->employee->id)
-                        ->whereIn('status', ['pending'])
-                        ->count();
-                    $canCreateOrder = $pendingOrders === 0 && (!$purchaseLimit || $this->cartTotal <= $purchaseLimit);
-                @endphp
-                <div class="flex gap-2">
-                    <flux:button 
-                        variant="ghost" 
-                        size="sm" 
-                        icon="trash"
-                        wire:click="openClearCartModal"
-                    >
-                        Vaciar
-                    </flux:button>
-                    <flux:button 
-                        variant="primary" 
-                        color="blue" 
-                        size="sm" 
+    {{-- Barra del carrito: queda encima de la navegación inferior en móvil --}}
+    @if(! empty($cart))
+        <div class="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] z-30 border-t border-zinc-200 bg-white/95 shadow-[0_-4px_16px_rgb(0_0_0/0.06)] backdrop-blur md:bottom-0 md:pb-[env(safe-area-inset-bottom,0px)]">
+            <div class="mx-auto max-w-7xl px-4 py-3 sm:px-6 lg:px-8">
+                <div class="flex items-center gap-3">
+                    <button type="button" wire:click="openCart" class="min-w-0 flex-1 text-start">
+                        <span class="block text-lg leading-tight font-bold text-zinc-900">Total: RD$ {{ number_format($cartTotal, 2) }}</span>
+                        <span class="block text-xs text-zinc-500">
+                            {{ $this->cartCount }} {{ $this->cartCount === 1 ? 'unidad' : 'unidades' }} · Ver carrito
+                        </span>
+                    </button>
+
+                    <flux:button
+                        variant="primary"
+                        icon-trailing="arrow-right"
+                        class="h-11 shrink-0"
                         wire:click="openOrderModal"
-                        :disabled="$pendingOrders > 0"
-                        class="flex-1 sm:flex-none"
+                        :disabled="$pendingOrders > 0 || $limitState === 'exceeded'"
                     >
                         Crear Pedido
                     </flux:button>
                 </div>
-            </div>
-            <div class="mt-2 text-center sm:text-left">
-                @if($purchaseLimit)
-                    <flux:text size="sm" class="text-gray-500">
-                        Límite: RD$ {{ number_format($purchaseLimit, 2) }}
-                        @if($this->cartTotal > $purchaseLimit)
-                            <span class="text-red-500"> - Límite excedido</span>
-                        @elseif($this->isNearLimit)
-                            <span class="text-orange-500"> - Te quedan RD$ {{ number_format($this->remainingAmount, 2) }}</span>
-                        @endif
-                    </flux:text>
-                @else
-                    <flux:text class="text-gray-500">
-                        Sin límite de compra
-                    </flux:text>
-                @endif
-                @if($pendingOrders > 0)
-                    <flux:text class="text-red-500 block text-sm">
-                        Ya tienes un pedido en proceso
-                    </flux:text>
-                @endif
+
+                <div class="mt-2">
+                    @if($purchaseLimit)
+                        <progress
+                            class="limit-progress"
+                            data-state="{{ $limitState }}"
+                            max="{{ $purchaseLimit }}"
+                            value="{{ min($cartTotal, $purchaseLimit) }}"
+                            aria-label="Uso del límite de compra"
+                        ></progress>
+                        <p class="mt-1 flex justify-between gap-2 text-xs">
+                            <span class="text-zinc-500">Límite: RD$ {{ number_format($purchaseLimit, 2) }}</span>
+                            @if($limitState === 'exceeded')
+                                <span class="font-medium text-red-600">Límite excedido</span>
+                            @else
+                                <span @class(['font-medium', 'text-amber-600' => $limitState === 'near', 'text-zinc-600' => $limitState === 'ok'])>
+                                    Te quedan RD$ {{ number_format($this->remainingAmount, 2) }}
+                                </span>
+                            @endif
+                        </p>
+                    @else
+                        <p class="text-xs text-zinc-500">Sin límite de compra</p>
+                    @endif
+
+                    @if($pendingOrders > 0)
+                        <p class="mt-1 text-xs font-medium text-red-600">Ya tienes un pedido en proceso</p>
+                    @endif
+                </div>
             </div>
         </div>
     @endif
-    <!-- Cart Modal -->
-    <flux:modal name="cart-modal" variant="flyout">
-        <div class="space-y-6">
-            <!-- Cart Header -->
-            <div class="flex items-center justify-between">
-                <flux:heading size="lg">Carrito de Compras</flux:heading>
+
+    {{-- Carrito --}}
+    <flux:modal name="cart-modal" variant="flyout" class="w-full max-w-md">
+        <div class="flex min-h-full flex-col gap-5">
+            <div>
+                <flux:heading size="lg">Tu carrito</flux:heading>
+                <flux:text size="sm">{{ $this->cartCount }} {{ $this->cartCount === 1 ? 'unidad' : 'unidades' }}</flux:text>
             </div>
 
-            <!-- Cart Items -->
-            <div class="max-h-96 overflow-y-auto">
-                @if(empty($cart))
-                    <div class="text-center py-8">
-                        <flux:icon.shopping-cart class="h-12 w-12 text-gray-400 mx-auto mb-4" />
-                        <flux:text class="text-gray-500">Tu carrito está vacío</flux:text>
-                        <flux:text size="sm" class="text-gray-400 block">Agrega productos para comenzar</flux:text>
-                    </div>
-                @else
-                    <div class="space-y-3">
-                        @foreach($cart as $productId => $item)
-                            <div class="flex flex-col sm:flex-row sm:items-center gap-3 p-3 bg-gray-50 rounded-lg">
-                                <!-- Product Info -->
-                                <div class="flex items-center gap-3 flex-1">
-                                    <div class="relative w-12 h-12 shrink-0 rounded-lg flex items-center justify-center bg-white overflow-hidden">
-                                        <flux:icon.cube class="h-8 w-8 text-gray-400" />
+            @if(empty($cart))
+                <div class="py-12 text-center">
+                    <flux:icon.shopping-cart class="mx-auto size-12 text-zinc-300" />
+                    <p class="mt-3 font-medium text-zinc-700">Tu carrito está vacío</p>
+                    <p class="text-sm text-zinc-500">Agrega productos para comenzar</p>
+                </div>
+            @else
+                <ul class="divide-y divide-zinc-100">
+                    @foreach($cart as $productId => $item)
+                        <li wire:key="cart-item-{{ $productId }}" class="flex gap-3 py-3">
+                            <div class="relative grid size-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-zinc-100">
+                                <flux:icon.photo class="size-6 text-zinc-300" />
+                                @php($cartProduct = $this->cartProducts->get($productId))
+                                @if($cartProduct?->mainImageUrl('thumb'))
+                                    <img
+                                        src="{{ $cartProduct->mainImageUrl('thumb') }}"
+                                        alt=""
+                                        loading="lazy"
+                                        onerror="this.remove()"
+                                        class="absolute inset-0 size-full object-cover"
+                                    >
+                                @endif
+                            </div>
 
-                                        @if($item['product']->getFirstMediaUrl('images'))
-                                            <img src="{{ $item['product']->getFirstMediaUrl('images') }}"
-                                                 alt="{{ $item['product']->description }}"
-                                                 loading="lazy"
-                                                 onerror="this.remove()"
-                                                 class="absolute inset-0 h-full w-full rounded-lg object-cover">
-                                        @endif
-                                    </div>
-                                    
-                                    <div class="flex-1 min-w-0">
-                                        <flux:text class="font-medium truncate text-sm sm:text-base">{{ $item['product']->description }}</flux:text>
-                                        <flux:text size="sm" class="text-gray-600">RD$ {{ number_format($item['price'], 2) }}</flux:text>
-                                        <flux:text size="xs" class="text-gray-500">Subtotal: RD$ {{ number_format($item['subtotal'], 2) }}</flux:text>
-                                    </div>
-                                </div>
-                                
-                                <!-- Quantity Controls -->
-                                <div class="flex items-center justify-between sm:justify-end gap-2">
-                                    <div class="flex items-center gap-2">
-                                        <flux:button 
-                                            size="xs" 
-                                            icon="minus" 
+                            <div class="min-w-0 flex-1">
+                                <p class="line-clamp-2 text-sm font-medium text-zinc-900">{{ $cartProduct?->name }}</p>
+                                <p class="text-xs text-zinc-500">RD$ {{ number_format($item['price'], 2) }} c/u</p>
+
+                                <div class="mt-2 flex items-center justify-between gap-2">
+                                    <div class="flex items-center rounded-lg border border-zinc-200">
+                                        <flux:button
+                                            size="sm"
                                             variant="ghost"
+                                            icon="minus"
+                                            class="size-10!"
                                             wire:click="updateCartQuantity({{ $productId }}, {{ $item['quantity'] - 1 }})"
-                                            class="w-8 h-8 p-0"
+                                            aria-label="Quitar una unidad"
                                         />
-                                        <flux:text class="font-medium text-sm min-w-[2rem] text-center">
-                                            {{ $item['quantity'] }}
-                                        </flux:text>
-                                        <flux:button 
-                                            size="xs" 
-                                            icon="plus" 
+                                        <span class="min-w-7 text-center text-sm font-semibold">{{ $item['quantity'] }}</span>
+                                        <flux:button
+                                            size="sm"
                                             variant="ghost"
+                                            icon="plus"
+                                            class="size-10!"
                                             wire:click="updateCartQuantity({{ $productId }}, {{ $item['quantity'] + 1 }})"
-                                            class="w-8 h-8 p-0"
+                                            aria-label="Agregar una unidad"
                                         />
                                     </div>
-                                    <flux:button 
-                                        variant="danger" 
-                                        icon="trash"
-                                        size="xs"
-                                        wire:click="openRemoveItemModal({{ $productId }})"
-                                        class="w-8 h-8 p-0"
-                                    />
+                                    <span class="text-sm font-semibold text-zinc-900">RD$ {{ number_format($item['subtotal'], 2) }}</span>
                                 </div>
                             </div>
+
+                            <flux:button
+                                size="sm"
+                                variant="ghost"
+                                icon="trash"
+                                class="size-10! text-zinc-400 hover:text-red-600"
+                                wire:click="openRemoveItemModal({{ $productId }})"
+                                aria-label="Eliminar {{ $cartProduct?->name }}"
+                            />
+                        </li>
+                    @endforeach
+                </ul>
+
+                <div class="mt-auto space-y-3 border-t border-zinc-200 pt-4">
+                    <div class="flex items-baseline justify-between">
+                        <span class="text-zinc-600">Total</span>
+                        <span class="text-xl font-bold text-zinc-900">RD$ {{ number_format($cartTotal, 2) }}</span>
+                    </div>
+
+                    <flux:button variant="primary" class="h-11 w-full" wire:click="openOrderModal" :disabled="$pendingOrders > 0">
+                        Crear Pedido
+                    </flux:button>
+                    <flux:button variant="ghost" class="w-full" icon="trash" wire:click="openClearCartModal">
+                        Vaciar carrito
+                    </flux:button>
+                </div>
+            @endif
+        </div>
+    </flux:modal>
+
+    {{-- Confirmar pedido --}}
+    <flux:modal name="order-modal" class="w-full max-w-lg">
+        <div class="space-y-5">
+            <div>
+                <flux:heading size="lg">Confirmar pedido</flux:heading>
+                <flux:text>Revisa tu pedido antes de enviarlo a aprobación.</flux:text>
+            </div>
+
+            <ul class="max-h-60 divide-y divide-zinc-100 overflow-y-auto rounded-xl border border-zinc-200 px-3">
+                @foreach($cart as $productId => $item)
+                    <li class="flex items-start justify-between gap-3 py-2.5">
+                        <div class="min-w-0">
+                            <p class="text-sm font-medium text-zinc-900">{{ $this->cartProducts->get($productId)?->name }}</p>
+                            <p class="text-xs text-zinc-500">{{ $item['quantity'] }} × RD$ {{ number_format($item['price'], 2) }}</p>
+                        </div>
+                        <span class="shrink-0 text-sm font-semibold text-zinc-900">RD$ {{ number_format($item['subtotal'], 2) }}</span>
+                    </li>
+                @endforeach
+            </ul>
+
+            <div class="flex items-baseline justify-between rounded-xl bg-brand-50 px-4 py-3">
+                <span class="font-medium text-brand-900">Total a pagar <span class="text-xs font-normal text-brand-700">(ITBIS incluido)</span></span>
+                <span class="text-xl font-bold text-brand-700">RD$ {{ number_format($cartTotal, 2) }}</span>
+            </div>
+
+            @if($this->storeConfig->max_installments > 1)
+                <flux:radio.group wire:model.live="installments" label="Descuento por nómina" variant="segmented" size="sm">
+                    @foreach(range(1, $this->storeConfig->max_installments) as $option)
+                        <flux:radio value="{{ $option }}" label="{{ $option === 1 ? '1 pago' : $option.' cuotas' }}" />
+                    @endforeach
+                </flux:radio.group>
+                @if($installments > 1)
+                    <flux:text size="sm" class="-mt-3">
+                        {{ $installments }} cuotas de RD$ {{ number_format($cartTotal / $installments, 2) }}
+                    </flux:text>
+                @endif
+            @endif
+
+            <flux:textarea
+                wire:model="notes"
+                label="Notas (opcional)"
+                placeholder="¿Algo que debamos saber sobre tu pedido?"
+                rows="2"
+            />
+
+            <flux:field variant="inline">
+                <flux:checkbox wire:model="payrollAuthorized" />
+                <flux:label class="leading-snug!">
+                    Autorizo que el total de RD$ {{ number_format($cartTotal, 2) }} (ITBIS incluido) se descuente de mi nómina{{ $installments > 1 ? " en {$installments} cuotas" : '' }}.
+                </flux:label>
+                <flux:error name="payrollAuthorized" />
+            </flux:field>
+
+            @if($this->storeConfig->store_policies)
+                <details class="rounded-xl bg-zinc-50 px-4 py-3 text-sm text-zinc-600">
+                    <summary class="cursor-pointer font-medium text-zinc-800">Políticas de la tienda</summary>
+                    <div class="mt-2 whitespace-pre-line">{{ $this->storeConfig->store_policies }}</div>
+                </details>
+            @endif
+
+            <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <flux:button variant="ghost" wire:click="closeOrderModal">Seguir comprando</flux:button>
+                <flux:button variant="primary" icon="paper-airplane" wire:click="createOrder">Enviar pedido</flux:button>
+            </div>
+        </div>
+    </flux:modal>
+
+    {{-- Vaciar carrito --}}
+    <flux:modal name="clear-cart-modal" wire:model="showClearCartModal" class="w-full max-w-sm">
+        <div class="space-y-5">
+            <div>
+                <flux:heading size="lg">¿Vaciar el carrito?</flux:heading>
+                <flux:text>Se quitarán todos los productos del carrito.</flux:text>
+            </div>
+            <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <flux:button variant="ghost" wire:click="closeClearCartModal">Cancelar</flux:button>
+                <flux:button variant="danger" wire:click="clearCart">Vaciar carrito</flux:button>
+            </div>
+        </div>
+    </flux:modal>
+
+    {{-- Eliminar producto --}}
+    <flux:modal name="remove-item-modal" wire:model="showRemoveItemModal" class="w-full max-w-sm">
+        <div class="space-y-5">
+            <div>
+                <flux:heading size="lg">¿Eliminar producto?</flux:heading>
+                @if($itemToRemove && isset($cart[$itemToRemove]))
+                    <flux:text>
+                        {{ $this->cartProducts->get($itemToRemove)?->name }}
+                        ({{ $cart[$itemToRemove]['quantity'] }} × RD$ {{ number_format($cart[$itemToRemove]['price'], 2) }})
+                    </flux:text>
+                @endif
+            </div>
+            <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <flux:button variant="ghost" wire:click="closeRemoveItemModal">Cancelar</flux:button>
+                <flux:button variant="danger" wire:click="confirmRemoveItem">Eliminar</flux:button>
+            </div>
+        </div>
+    </flux:modal>
+    {{-- Detalle del producto --}}
+    <flux:modal name="product-detail" variant="flyout" position="bottom" class="max-h-[90svh] md:max-w-2xl md:mx-auto">
+        @if($product = $this->detailProduct)
+            @php($images = collect([$product->getFirstMedia('images')])->merge($product->galleryImages())->filter())
+            <div class="space-y-5">
+                @if($images->isNotEmpty())
+                    <div class="scrollbar-none -mx-6 flex snap-x snap-mandatory gap-3 overflow-x-auto px-6" role="region" aria-label="Imágenes de {{ $product->name }}" tabindex="0">
+                        @foreach($images as $image)
+                            <img
+                                src="{{ $image->getUrl() }}"
+                                alt="{{ $loop->first ? $product->name : '' }}"
+                                loading="lazy"
+                                class="aspect-square w-4/5 shrink-0 snap-center rounded-2xl border border-zinc-100 bg-white object-contain p-3 sm:w-64"
+                            >
                         @endforeach
                     </div>
                 @endif
-            </div>
 
-            <!-- Cart Footer -->
-            @if(!empty($cart))
-                <div class="border-t pt-4 space-y-4">
-                    <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2">
-                        <div>
-                            <flux:text class="font-bold text-lg">Total:</flux:text>
-                            <flux:text size="sm" class="text-gray-600">{{ $this->cartCount }} productos</flux:text>
-                        </div>
-                        <flux:text class="font-bold text-xl text-green-600">
-                            RD$ {{ number_format($this->cartTotal, 2) }}
-                        </flux:text>
+                <div>
+                    @if($product->brand)
+                        <p class="text-xs font-semibold tracking-wide text-zinc-400 uppercase">{{ $product->brand->name }}</p>
+                    @endif
+                    <flux:heading size="lg" class="text-balance">{{ $product->name }}</flux:heading>
+                    <p class="mt-1 text-sm text-zinc-500">
+                        {{ collect([$product->presentation, 'Código '.$product->code])->filter()->implode(' · ') }}
+                    </p>
+                </div>
+
+                <div class="flex items-end justify-between gap-3">
+                    <div>
+                        <p class="text-2xl font-bold text-brand-700">RD$ {{ number_format($product->finalPrice(), 2) }}</p>
+                        <p class="text-xs text-zinc-500">
+                            {{ $product->tax_type === \App\Enums\TaxType::Exempt ? 'Exento de ITBIS' : 'ITBIS incluido' }}
+                        </p>
                     </div>
-                    
-                    <div class="flex flex-col sm:flex-row gap-2">
-                        <flux:button variant="primary" class="flex-1" wire:click="openOrderModal">
-                            Crear Pedido
-                        </flux:button>
-                        <flux:button variant="ghost" class="flex-1 sm:flex-none" wire:click="openClearCartModal">
-                            Vaciar Carrito
-                        </flux:button>
-                    </div>
+                    @if($product->isOutOfStock())
+                        <flux:badge color="zinc">Agotado</flux:badge>
+                    @elseif($product->max_per_order)
+                        <flux:text size="sm">Máximo {{ $product->max_per_order }} por pedido</flux:text>
+                    @endif
                 </div>
-            @endif
-        </div>
+
+                @if($product->description)
+                    <div class="rich-text text-sm text-zinc-700">{!! $product->description !!}</div>
+                @endif
+
+                @if(filled($product->specifications))
+                    <dl class="divide-y divide-zinc-100 rounded-xl border border-zinc-200 text-sm">
+                        @foreach($product->specifications as $label => $value)
+                            @if(filled($value))
+                                <div class="flex justify-between gap-4 px-4 py-2.5">
+                                    <dt class="text-zinc-500">{{ $label }}</dt>
+                                    <dd class="text-end font-medium text-zinc-900">{{ $value }}</dd>
+                                </div>
+                            @endif
+                        @endforeach
+                    </dl>
+                @endif
+
+                @if(isset($cart[$product->id]))
+                    <flux:button variant="primary" class="h-11 w-full" icon="shopping-cart" wire:click="openCart">
+                        En tu carrito ({{ $cart[$product->id]['quantity'] }}) · Ver carrito
+                    </flux:button>
+                @else
+                    <flux:button
+                        variant="primary"
+                        class="h-11 w-full"
+                        icon="plus"
+                        wire:click="addToCartWithQuantity({{ $product->id }})"
+                        :disabled="! $storeIsOpen || $product->isOutOfStock()"
+                    >
+                        Agregar al carrito
+                    </flux:button>
+                @endif
+            </div>
+        @endif
     </flux:modal>
-
-    <!-- Order Modal -->
-    <flux:modal name="order-modal">
-        <div class="space-y-6">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-blue-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.clipboard-document-list class="h-5 w-5 text-blue-600" />
-                </div>
-                <div>
-                    <flux:heading size="lg">Crear Nuevo Pedido</flux:heading>
-                    <flux:subheading>Completa la información del pedido</flux:subheading>
-                </div>
-            </div>
-
-            <!-- Order Summary -->
-            <div class="">
-                <flux:text class="font-medium mb-3">Resumen del pedido:</flux:text>
-                <div class="space-y-2 max-h-48 overflow-y-auto">
-                    @foreach($cart as $item)
-                        <div class="flex items-start justify-between p-2 bg-white rounded">
-                            <div class="flex-1 min-w-0">
-                                <flux:text size="sm" class="font-medium truncate">
-                                    {{ $item['product']->description }}
-                                </flux:text>
-                                <flux:text size="xs" class="text-gray-600">
-                                    {{ $item['product']->code }}
-                                </flux:text>
-                                <flux:text size="xs" class="text-gray-500 mt-1">
-                                    {{ $item['quantity'] }} × RD$ {{ number_format($item['price'], 2) }}
-                                </flux:text>
-                            </div>
-                            <div class="text-right ml-2">
-                                <flux:text size="sm" class="font-bold text-green-600">
-                                    RD$ {{ number_format($item['subtotal'], 2) }}
-                                </flux:text>
-                            </div>
-                        </div>
-                    @endforeach
-                </div>
-                <div class="border-t pt-2 mt-3 flex justify-between font-medium">
-                    <span>Total:</span>
-                    <span class="text-lg font-bold text-green-600">RD$ {{ number_format($this->cartTotal, 2) }}</span>
-                </div>
-                <flux:text size="xs" class="text-gray-600 mt-1">
-                    {{ $this->cartCount }} producto(s) • {{ collect($cart)->count() }} artículo(s) diferente(s)
-                </flux:text>
-            </div>
-
-            <!-- Form Fields -->
-            <div class="space-y-4">
-                <flux:textarea 
-                    wire:model="notes" 
-                    label="Notas adicionales (opcional)" 
-                    placeholder="Agrega cualquier información adicional sobre tu pedido..."
-                    rows="3"
-                />
-                @error('notes') 
-                    <flux:error>{{ $message }}</flux:error>
-                @enderror
-            </div>
-
-            <div class="flex justify-end gap-3">
-                <flux:button type="button" variant="ghost" wire:click="closeOrderModal">
-                    Cancelar
-                </flux:button>
-                <flux:button variant="primary" wire:click="createOrder">
-                    Crear Pedido
-                </flux:button>
-            </div>
-        </div>
-    </flux:modal>
-
-    <!-- Clear Cart Confirmation Modal -->
-    <flux:modal name="clear-cart-modal" :open="$showClearCartModal" wire:model="showClearCartModal">
-        <div class="space-y-6">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-red-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.trash class="h-5 w-5 text-red-600" />
-                </div>
-                <div>
-                    <flux:heading size="lg">Vaciar Carrito</flux:heading>
-                    <flux:subheading>¿Estás seguro de que quieres vaciar el carrito?</flux:subheading>
-                </div>
-            </div>
-
-            <flux:text class="text-gray-600">
-                Esta acción eliminará todos los productos del carrito y no se puede deshacer.
-            </flux:text>
-
-            <div class="flex justify-end gap-3">
-                <flux:button variant="ghost" wire:click="closeClearCartModal">
-                    Cancelar
-                </flux:button>
-                <flux:button variant="danger" wire:click="clearCart">
-                    Vaciar Carrito
-                </flux:button>
-            </div>
-        </div>
-    </flux:modal>
-
-    <!-- Remove Item Confirmation Modal -->
-    <flux:modal name="remove-item-modal" :open="$showRemoveItemModal" wire:model="showRemoveItemModal">
-        <div class="space-y-6">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-red-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.trash class="h-5 w-5 text-red-600" />
-                </div>
-                <div>
-                    <flux:heading size="lg">Eliminar Producto</flux:heading>
-                    <flux:subheading>¿Estás seguro de que quieres eliminar este producto del carrito?</flux:subheading>
-                </div>
-            </div>
-
-            @if($itemToRemove && isset($cart[$itemToRemove]))
-                <div class="bg-gray-50 rounded-lg p-3">
-                    <flux:text class="font-medium">{{ $cart[$itemToRemove]['product']->description }}</flux:text>
-                    <flux:text size="sm" class="text-gray-600">
-                        Cantidad: {{ $cart[$itemToRemove]['quantity'] }} × RD$ {{ number_format($cart[$itemToRemove]['price'], 2) }}
-                    </flux:text>
-                </div>
-            @endif
-
-            <flux:text class="text-gray-600">
-                Esta acción eliminará el producto del carrito y no se puede deshacer.
-            </flux:text>
-
-            <div class="flex justify-end gap-3">
-                <flux:button variant="ghost" wire:click="closeRemoveItemModal">
-                    Cancelar
-                </flux:button>
-                <flux:button variant="danger" wire:click="confirmRemoveItem">
-                    Eliminar
-                </flux:button>
-            </div>
-        </div>
-    </flux:modal>
-
 </div>

@@ -198,19 +198,19 @@ new #[Layout('components.layouts.app')] class extends Component {
                     <flux:table.cell>
                         <div class="flex items-center gap-2">
                             <flux:icon.currency-dollar class="w-4 h-4 text-green-600" />
-                            <span class="font-medium">${{ number_format($item->salary_from, 2) }}</span>
+                            <span class="font-medium">RD$ {{ number_format($item->salary_from, 2) }}</span>
                         </div>
                     </flux:table.cell>
                     <flux:table.cell>
                         <div class="flex items-center gap-2">
                             <flux:icon.currency-dollar class="w-4 h-4 text-green-600" />
-                            <span class="font-medium">${{ number_format($item->salary_to, 2) }}</span>
+                            <span class="font-medium">RD$ {{ number_format($item->salary_to, 2) }}</span>
                         </div>
                     </flux:table.cell>
                     <flux:table.cell>
                         <div class="flex items-center gap-2">
                             <flux:icon.credit-card class="w-4 h-4 text-blue-600" />
-                            <span class="font-medium">${{ number_format($item->purchase_limit, 2) }}</span>
+                            <span class="font-medium">RD$ {{ number_format($item->purchase_limit, 2) }}</span>
                         </div>
                     </flux:table.cell>
                     <flux:table.cell>

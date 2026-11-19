@@ -19,87 +19,51 @@ new #[Layout('components.layouts.auth')] class extends Component {
     public string $password = '';
 
     public bool $remember = false;
-    public string $message = '';
 
     /**
      * Handle an incoming authentication request.
      */
     public function login(): void
     {
-        $this->message = '🔄 Intentando login...';
-        \Log::info('Login attempt started', ['login_field' => $this->login_field]);
-        
-        try {
-            $this->validate();
-            $this->message = '✅ Validación exitosa';
-            \Log::info('Validation passed');
+        $this->validate();
 
-            $this->ensureIsNotRateLimited();
-            $this->message = '✅ Rate limit ok';
-            \Log::info('Rate limit check passed');
+        $this->ensureIsNotRateLimited();
 
-            \Log::info('Attempting auth with credentials', ['login_field' => $this->login_field]);
-            
-            // Buscar usuario por email o cédula
-            $user = \App\Models\User::findByEmailOrCedula($this->login_field);
-            
-            if (!$user || !Auth::attempt(['id' => $user->id, 'password' => $this->password], $this->remember)) {
-                RateLimiter::hit($this->throttleKey());
-                $this->message = '❌ Credenciales incorrectas';
-                \Log::info('Auth failed');
+        // Buscar usuario por email o cédula
+        $user = \App\Models\User::findByEmailOrCedula($this->login_field);
 
-                throw ValidationException::withMessages([
-                    'login_field' => __('auth.failed'),
-                ]);
-            }
+        if (! $user || ! Auth::attempt(['id' => $user->id, 'password' => $this->password], $this->remember)) {
+            RateLimiter::hit($this->throttleKey());
 
-            // Un integrante dado de baja conserva su cuenta y su historial de
-            // pedidos, pero no debe poder seguir comprando.
-            if (Auth::user()->isBlockedByInactiveEmployee()) {
-                Auth::logout();
-                Session::invalidate();
-                Session::regenerateToken();
-                $this->message = '❌ Acceso desactivado';
-
-                throw ValidationException::withMessages([
-                    'login_field' => 'Tu acceso a la tienda fue desactivado porque ya no figuras como integrante activo.',
-                ]);
-            }
-
-            \Log::info('Auth successful, user: ' . Auth::user()->name);
-            RateLimiter::clear($this->throttleKey());
-            Session::regenerate();
-            
-            $this->message = '✅ Login exitoso! Usuario: ' . Auth::user()->name;
-            \Log::info('About to redirect based on user role');
-            
-            // Determinar la ruta de redirección basada en el rol del usuario
-            $user = Auth::user();
-            $redirectUrl = route('dashboard'); // Ruta por defecto
-            
-            if ($user->hasRole('Super Admin') || $user->hasRole('admin')) {
-                $redirectUrl = route('dashboard');
-                \Log::info('User has Super Admin/Admin role, redirecting to dashboard');
-            } elseif ($user->hasRole('empleado') || $user->hasRole('supervisor')) {
-                // Usuarios con rol de integrante van a la tienda
-                $redirectUrl = route('public.orders');
-                \Log::info('User has empleado/supervisor role, redirecting to public/orders');
-            }
-            
-            \Log::info('Using JavaScript redirect to: ' . $redirectUrl);
-            $this->dispatch('redirect-now', $redirectUrl);
-            $this->message = '✅ Redirigiendo a: ' . $redirectUrl;
-            \Log::info('JavaScript redirect dispatched with URL: ' . $redirectUrl);
-            
-        } catch (ValidationException $e) {
-            $this->message = '❌ Error de validación: ' . implode(', ', $e->validator->errors()->all());
-            \Log::error('Validation error: ' . implode(', ', $e->validator->errors()->all()));
-            throw $e;
-        } catch (\Exception $e) {
-            $this->message = '❌ Error inesperado: ' . $e->getMessage();
-            \Log::error('Unexpected error during login: ' . $e->getMessage());
-            throw $e;
+            throw ValidationException::withMessages([
+                'login_field' => __('auth.failed'),
+            ]);
         }
+
+        // Un integrante dado de baja conserva su cuenta y su historial de
+        // pedidos, pero no debe poder seguir comprando.
+        if (Auth::user()->isBlockedByInactiveEmployee()) {
+            Auth::logout();
+            Session::invalidate();
+            Session::regenerateToken();
+
+            throw ValidationException::withMessages([
+                'login_field' => 'Tu acceso a la tienda fue desactivado porque ya no figuras como integrante activo.',
+            ]);
+        }
+
+        RateLimiter::clear($this->throttleKey());
+        Session::regenerate();
+
+        // Los administradores van al dashboard; los integrantes, a la tienda.
+        $user = Auth::user();
+        $redirectUrl = route('dashboard');
+
+        if (! $user->hasRole(['Super Admin', 'admin']) && $user->hasRole(['empleado', 'supervisor'])) {
+            $redirectUrl = route('public.orders');
+        }
+
+        $this->dispatch('redirect-now', $redirectUrl);
     }
 
     /**
@@ -138,11 +102,6 @@ new #[Layout('components.layouts.auth')] class extends Component {
     <!-- Session Status -->
     <x-auth-session-status class="text-center" :status="session('status')" />
     
-    @if($message)
-        <div class="text-center p-3 bg-blue-100 border border-blue-200 rounded">
-            {{ $message }}
-        </div>
-    @endif
 
     <form wire:submit="login" class="flex flex-col gap-6">
         <!-- Email or Cedula -->
@@ -153,7 +112,8 @@ new #[Layout('components.layouts.auth')] class extends Component {
             required
             autofocus
             autocomplete="username"
-            placeholder="001-0000000-0 o nombre.apellido@ajfaweb.com"
+            placeholder="001-0000000-0"
+            inputmode="text"
         />
 
         <!-- Password -->
@@ -179,7 +139,7 @@ new #[Layout('components.layouts.auth')] class extends Component {
         <flux:checkbox wire:model="remember" :label="__('Remember me')" />
 
         <div class="flex items-center justify-end">
-            <flux:button variant="primary" type="submit" class="w-full">{{ __('Log in') }}</flux:button>
+            <flux:button variant="primary" type="submit" class="h-11 w-full">{{ __('Log in') }}</flux:button>
         </div>
     </form>
 
@@ -195,7 +155,6 @@ new #[Layout('components.layouts.auth')] class extends Component {
 <script>
 document.addEventListener('livewire:init', () => {
     Livewire.on('redirect-now', (url) => {
-        console.log('Redirecting to:', url);
         window.location.href = url;
     });
 });

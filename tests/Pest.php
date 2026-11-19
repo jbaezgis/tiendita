@@ -1,5 +1,12 @@
 <?php
 
+use App\Models\Category;
+use App\Models\Company;
+use App\Models\Employee;
+use App\Models\User;
+use Spatie\Permission\Models\Role;
+use Tests\TestCase;
+
 /*
 |--------------------------------------------------------------------------
 | Test Case
@@ -11,7 +18,7 @@
 |
 */
 
-pest()->extend(Tests\TestCase::class)
+pest()->extend(TestCase::class)
  // ->use(Illuminate\Foundation\Testing\RefreshDatabase::class)
     ->in('Feature');
 
@@ -41,7 +48,46 @@ expect()->extend('toBeOne', function () {
 |
 */
 
-function something()
+/**
+ * Crea un integrante activo con su usuario (rol empleado) y una categoría salarial con límite.
+ */
+function crearIntegrante(float $purchaseLimit = 8500, string $cedula = '00112345678'): Employee
 {
-    // ..
+    Role::findOrCreate('empleado');
+
+    $category = Category::create([
+        'code' => 'CAT-'.$cedula,
+        'salary_from' => 0,
+        'salary_to' => 100000,
+        'purchase_limit' => $purchaseLimit,
+    ]);
+
+    $company = Company::firstOrCreate(['name' => 'Valora']);
+
+    $employee = Employee::create([
+        'company_id' => $company->id,
+        'code' => 'E-'.$cedula,
+        'name' => 'Integrante '.$cedula,
+        'cedula' => $cedula,
+        'position' => 'Analista',
+        'department' => 'Tecnología',
+        'category_id' => $category->id,
+        'active' => true,
+    ]);
+    $employee->syncUser();
+
+    return $employee->fresh(['user', 'category']);
+}
+
+/**
+ * Crea un usuario administrador.
+ */
+function crearAdmin(): User
+{
+    Role::findOrCreate('admin');
+
+    $admin = User::factory()->create(['cedula' => fake()->unique()->numerify('###########')]);
+    $admin->assignRole('admin');
+
+    return $admin;
 }

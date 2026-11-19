@@ -1,341 +1,207 @@
 <?php
 
 use App\Models\ProductCategory;
-use Livewire\WithPagination;
-use Livewire\Attributes\Layout;
-use Livewire\Attributes\Validate;
-use Livewire\Volt\Component;
 use Flux\Flux;
+use Illuminate\Validation\Rule;
+use Livewire\Attributes\Layout;
+use Livewire\Volt\Component;
 
+/**
+ * Categorías del catálogo. Cada una define los datos de ficha técnica que piden sus productos.
+ */
 new #[Layout('components.layouts.app')] class extends Component {
-    use WithPagination;
+    public ?int $editingId = null;
 
-    protected $queryString = [
-        'search' => ['except' => ''],
-    ];
+    public string $name = '';
 
-    public $search = '';
-    public $perPage = 10;
-    public $sortBy = 'id';
-    public $sortDirection = 'desc';
-    public $showModal = false;
-    public $showDeleteModal = false;
-    public $editingCategory = null;
-    public $categoryToDelete = null;
+    public string $description = '';
 
-    #[Validate('required|string|max:255')]
-    public $name = '';
+    public bool $is_active = true;
 
-    #[Validate('nullable|string')]
-    public $description = '';
+    /** @var list<string> */
+    public array $specification_fields = [];
 
-    #[Validate('boolean')]
-    public $is_active = true;
+    public string $newField = '';
 
-    public function updatedSearch()
+    public string $search = '';
+
+    public function create(): void
     {
-        $this->resetPage();
+        $this->reset(['editingId', 'name', 'description', 'is_active', 'specification_fields', 'newField']);
+        $this->resetValidation();
+        Flux::modal('category-form')->show();
     }
 
-    public function sort($column) 
+    public function edit(ProductCategory $category): void
     {
-        if ($this->sortBy === $column) {
-            $this->sortDirection = $this->sortDirection === 'asc' ? 'desc' : 'asc';
-        } else {
-            $this->sortBy = $column;
-            $this->sortDirection = 'asc';
+        $this->editingId = $category->id;
+        $this->name = $category->name;
+        $this->description = (string) $category->description;
+        $this->is_active = $category->is_active;
+        $this->specification_fields = $category->specification_fields ?? [];
+        $this->newField = '';
+        $this->resetValidation();
+        Flux::modal('category-form')->show();
+    }
+
+    public function addField(): void
+    {
+        $field = trim($this->newField);
+
+        if ($field !== '' && ! in_array(mb_strtolower($field), array_map('mb_strtolower', $this->specification_fields), true)) {
+            $this->specification_fields[] = $field;
         }
+
+        $this->newField = '';
     }
 
-    public function openModal()
+    public function removeField(int $index): void
     {
-        $this->reset(['name', 'description', 'is_active', 'editingCategory']);
-        $this->resetValidation();
-        $this->showModal = true;
+        unset($this->specification_fields[$index]);
+        $this->specification_fields = array_values($this->specification_fields);
     }
 
-    public function closeModal()
+    public function save(): void
     {
-        $this->showModal = false;
-        $this->reset(['name', 'description', 'is_active', 'editingCategory']);
-        $this->resetValidation();
-    }
+        $this->addField();
 
-    public function save()
-    {
         $validated = $this->validate([
-            'name' => 'required|string|max:255|unique:product_categories,name' . ($this->editingCategory ? ',' . $this->editingCategory->id : ''),
-            'description' => 'nullable|string',
+            'name' => ['required', 'string', 'max:100', Rule::unique('product_categories', 'name')->ignore($this->editingId)],
+            'description' => 'nullable|string|max:500',
             'is_active' => 'boolean',
+            'specification_fields' => 'array|max:20',
+            'specification_fields.*' => 'string|max:100',
+        ], [
+            'name.required' => 'El nombre es obligatorio.',
+            'name.unique' => 'Ya existe una categoría con este nombre.',
         ]);
 
-        if ($this->editingCategory) {
-            $this->editingCategory->update($validated);
-            Flux::toast(
-                heading: 'Categoría actualizada',
-                text: 'La categoría ha sido actualizada exitosamente.',
-                variant: 'success',
-                position: 'top-right',
-            );
-        } else {
-            ProductCategory::create($validated);
-            Flux::toast(
-                heading: 'Categoría creada',
-                text: 'La categoría ha sido creada exitosamente.',
-                variant: 'success',
-                position: 'top-right',
-            );
-        }
+        ProductCategory::updateOrCreate(['id' => $this->editingId], [
+            ...$validated,
+            'description' => $validated['description'] ?: null,
+        ]);
 
-        $this->closeModal();
+        Flux::modal('category-form')->close();
+        Flux::toast(variant: 'success', text: 'Categoría guardada.');
     }
 
-    public function edit(ProductCategory $category)
+    public function delete(ProductCategory $category): void
     {
-        $this->editingCategory = $category;
-        $this->name = $category->name;
-        $this->description = $category->description;
-        $this->is_active = $category->is_active;
-        $this->showModal = true;
-    }
+        if ($category->products()->exists()) {
+            Flux::toast(variant: 'warning', heading: 'No se puede eliminar', text: 'La categoría tiene productos. Muévelos a otra categoría o desactívala.');
 
-    public function delete(ProductCategory $category)
-    {
-        // Verificar si hay productos asociados
-        if ($category->products()->count() > 0) {
-            Flux::toast(
-                heading: 'Error',
-                text: 'No se puede eliminar la categoría porque tiene productos asociados.',
-                variant: 'danger',
-                position: 'top-right',
-            );
             return;
         }
 
         $category->delete();
-        Flux::toast(
-            heading: 'Categoría eliminada',
-            text: 'La categoría ha sido eliminada exitosamente.',
-            variant: 'success',
-            position: 'top-right',
-        );
-        $this->showDeleteModal = false;
-        $this->categoryToDelete = null;
+        Flux::toast(variant: 'success', text: 'Categoría eliminada.');
     }
 
-    public function openDeleteModal(ProductCategory $category)
+    public function with(): array
     {
-        $this->categoryToDelete = $category;
-        $this->showDeleteModal = true;
-    }
-
-    public function closeDeleteModal()
-    {
-        $this->showDeleteModal = false;
-        $this->categoryToDelete = null;
-    }
-
-    public function toggleStatus(ProductCategory $category)
-    {
-        $category->update(['is_active' => !$category->is_active]);
-        Flux::toast(
-            heading: 'Estado actualizado',
-            text: 'El estado de la categoría ha sido actualizado.',
-            variant: 'success',
-            position: 'top-right',
-        );
-    }
-
-    public function getCategoriesProperty()
-    {
-        $query = ProductCategory::query();
-        
-        if ($this->sortBy) {
-            $query->orderBy($this->sortBy, $this->sortDirection);
-        }
-        
-        $query->when($this->search, function ($query) {
-            $query->where('name', 'like', "%{$this->search}%")
-                ->orWhere('description', 'like', "%{$this->search}%");
-        });
-        
-        return $query->paginate($this->perPage);
+        return [
+            'categories' => ProductCategory::withCount('products')
+                ->when($this->search, fn ($query) => $query->where(function ($query) {
+                    $query->where('name', 'like', "%{$this->search}%")->orWhere('description', 'like', "%{$this->search}%");
+                }))
+                ->orderBy('name')
+                ->get(),
+        ];
     }
 }; ?>
 
-<div>
-    <div class="md:flex md:justify-between items-center">
-        <div class="">
-            <flux:heading size="xl">Categorías de Productos</flux:heading>
-            <flux:subheading>Gestiona las categorías de los productos</flux:subheading>
+<div class="max-w-4xl">
+    <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+            <flux:breadcrumbs class="mb-2">
+                <flux:breadcrumbs.item :href="route('products.index')" wire:navigate>Productos</flux:breadcrumbs.item>
+                <flux:breadcrumbs.item>Categorías</flux:breadcrumbs.item>
+            </flux:breadcrumbs>
+            <flux:heading size="xl" level="1">Categorías de productos</flux:heading>
+            <flux:text class="mt-1">Agrupan el catálogo y definen los datos de la ficha técnica de sus productos.</flux:text>
         </div>
-        <div class="flex gap-2">
-            <flux:button icon="plus" wire:click="openModal" variant="primary" size="sm">Agregar Categoría</flux:button>
-        </div>
+        <flux:button variant="primary" icon="plus" wire:click="create">Nueva categoría</flux:button>
     </div>
 
-    <flux:separator class="mt-4 mb-1"/>
-    
-    <div class="flex justify-end gap-2">
-        <div class="flex items-center gap-1 text-xs">
-            <flux:text>{{ __('Showing') }}</flux:text>
-            <flux:text variant="strong">{{ $this->categories->firstItem() }}</flux:text>
-            <flux:text>{{ __('of') }}</flux:text>
-            <flux:text variant="strong">{{ $this->categories->lastItem() }}</flux:text>
-            <flux:text>{{ __('of') }}</flux:text>
-            <flux:text variant="strong">{{ $this->categories->total() }}</flux:text>
-            <flux:text>{{ __('entries') }}</flux:text>
-        </div>
-    </div>
+    <flux:input wire:model.live.debounce.300ms="search" icon="magnifying-glass" placeholder="Buscar categoría" class="mb-4" clearable />
 
-    <div class="py-4 flex gap-4">
-        <div class="flex-1">
-            <flux:input wire:model.live="search" icon="magnifying-glass" placeholder="{{ __('Search') }}..." label="{{ __('Search') }}"/>
-        </div>
-    </div>
-
-    <flux:table :paginate="$this->categories">
+    <flux:table>
         <flux:table.columns>
-            <flux:table.column sortable :sorted="$sortBy === 'id'" :direction="$sortDirection" wire:click="sort('id')">ID</flux:table.column>
-            <flux:table.column sortable :sorted="$sortBy === 'name'" :direction="$sortDirection" wire:click="sort('name')">Nombre</flux:table.column>
-            <flux:table.column>Descripción</flux:table.column>
-            <flux:table.column sortable :sorted="$sortBy === 'is_active'" :direction="$sortDirection" wire:click="sort('is_active')">Estado</flux:table.column>
-            <flux:table.column>Productos</flux:table.column>
+            <flux:table.column>Categoría</flux:table.column>
+            <flux:table.column>Ficha técnica</flux:table.column>
+            <flux:table.column align="end">Productos</flux:table.column>
+            <flux:table.column>Estado</flux:table.column>
             <flux:table.column></flux:table.column>
         </flux:table.columns>
-
         <flux:table.rows>
-            @foreach ($this->categories as $category)
-                <flux:table.row>
-                    <flux:table.cell>{{ $category->id }}</flux:table.cell>
+            @forelse($categories as $category)
+                <flux:table.row :key="$category->id">
                     <flux:table.cell>
-                        <flux:text variant="strong">{{ $category->name }}</flux:text>
-                    </flux:table.cell>
-                    <flux:table.cell>
+                        <span class="font-medium">{{ $category->name }}</span>
                         @if($category->description)
-                            <flux:text size="sm" class="text-gray-600">{{ Str::limit($category->description, 50) }}</flux:text>
-                        @else
-                            <flux:text size="sm" class="text-gray-400">Sin descripción</flux:text>
+                            <span class="block max-w-64 truncate text-xs text-zinc-500">{{ $category->description }}</span>
                         @endif
                     </flux:table.cell>
                     <flux:table.cell>
-                        <flux:badge :variant="$category->is_active ? 'success' : 'danger'">
-                            {{ $category->is_active ? 'Activa' : 'Inactiva' }}
-                        </flux:badge>
-                    </flux:table.cell>
-                    <flux:table.cell>
-                        <flux:badge variant="info">{{ $category->products_count ?? $category->products()->count() }}</flux:badge>
-                    </flux:table.cell>
-                    <flux:table.cell>
-                        <div class="flex gap-1">
-                            <flux:button size="sm" icon="pencil" wire:click="edit({{ $category->id }})" />
-                            <flux:button 
-                                size="sm" 
-                                :icon="$category->is_active ? 'eye-slash' : 'eye'" 
-                                :color="$category->is_active ? 'zinc' : 'green'"
-                                variant="primary"
-                                wire:click="toggleStatus({{ $category->id }})" 
-                            />
-                            <flux:button size="sm" icon="trash" variant="danger" wire:click="openDeleteModal({{ $category->id }})" />
+                        <div class="flex max-w-md flex-wrap gap-1">
+                            @forelse($category->specification_fields ?? [] as $field)
+                                <flux:badge size="sm">{{ $field }}</flux:badge>
+                            @empty
+                                <span class="text-zinc-400">—</span>
+                            @endforelse
                         </div>
                     </flux:table.cell>
+                    <flux:table.cell align="end" class="tabular-nums">
+                        <a href="{{ route('products.index', ['categoryFilter' => $category->id]) }}" wire:navigate class="underline-offset-2 hover:underline">{{ $category->products_count }}</a>
+                    </flux:table.cell>
+                    <flux:table.cell>
+                        <flux:badge size="sm" :color="$category->is_active ? 'green' : 'zinc'">{{ $category->is_active ? 'Activa' : 'Inactiva' }}</flux:badge>
+                    </flux:table.cell>
+                    <flux:table.cell align="end">
+                        <flux:button size="sm" variant="ghost" icon="pencil-square" wire:click="edit({{ $category->id }})" aria-label="Editar {{ $category->name }}" />
+                        <flux:button size="sm" variant="ghost" icon="trash" wire:click="delete({{ $category->id }})" wire:confirm="¿Eliminar la categoría {{ $category->name }}?" aria-label="Eliminar {{ $category->name }}" />
+                    </flux:table.cell>
                 </flux:table.row>
-            @endforeach
+            @empty
+                <flux:table.row>
+                    <flux:table.cell colspan="5" class="py-10 text-center text-zinc-500">No hay categorías.</flux:table.cell>
+                </flux:table.row>
+            @endforelse
         </flux:table.rows>
     </flux:table>
 
-    <!-- Modal -->
-    <flux:modal name="category-modal" :open="$showModal" wire:model="showModal">
-        <div class="space-y-6">
-            <div>
-                <flux:heading size="lg">{{ $editingCategory ? 'Editar Categoría' : 'Agregar Categoría' }}</flux:heading>
-            </div>
+    <flux:modal name="category-form" class="w-full max-w-lg">
+        <form wire:submit="save" class="space-y-5">
+            <flux:heading size="lg">{{ $editingId ? 'Editar categoría' : 'Nueva categoría' }}</flux:heading>
 
-            <div class="space-y-4">
-                <div>
-                    <flux:input 
-                        wire:model="name" 
-                        label="Nombre" 
-                        placeholder="Ej: Champú, Cuadernos, etc."
-                    />
-                    @error('name') 
-                        <flux:error>{{ $message }}</flux:error>
-                    @enderror
+            <flux:input wire:model="name" label="Nombre" required />
+            <flux:textarea wire:model="description" label="Descripción" rows="2" />
+
+            <flux:field>
+                <flux:label>Datos de la ficha técnica</flux:label>
+                <flux:description>Se sugieren al crear productos de esta categoría (ej. Contenido neto, Registro sanitario).</flux:description>
+
+                <div class="flex flex-wrap gap-1.5">
+                    @foreach($specification_fields as $index => $field)
+                        <flux:badge wire:key="field-{{ $index }}">
+                            {{ $field }}
+                            <flux:badge.close wire:click="removeField({{ $index }})" />
+                        </flux:badge>
+                    @endforeach
                 </div>
-                
-                <div>
-                    <flux:textarea 
-                        wire:model="description" 
-                        label="Descripción" 
-                        placeholder="Descripción opcional de la categoría"
-                        rows="3"
-                    />
-                    @error('description') 
-                        <flux:error>{{ $message }}</flux:error>
-                    @enderror
+
+                <div class="flex gap-2">
+                    <flux:input wire:model="newField" wire:keydown.enter.prevent="addField" placeholder="Nuevo dato" class="flex-1" />
+                    <flux:button wire:click="addField" icon="plus">Agregar</flux:button>
                 </div>
-                
-                <div>
-                    <flux:checkbox 
-                        wire:model="is_active" 
-                        label="Categoría activa"
-                    />
-                    @error('is_active') 
-                        <flux:error>{{ $message }}</flux:error>
-                    @enderror
-                </div>
-            </div>
+            </flux:field>
+
+            <flux:switch wire:model="is_active" label="Activa" />
 
             <div class="flex justify-end gap-2">
-                <flux:button wire:click="closeModal" variant="ghost">
-                    Cancelar
-                </flux:button>
-                <flux:button wire:click="save" variant="primary">
-                    {{ $editingCategory ? 'Actualizar' : 'Crear' }}
-                </flux:button>
+                <flux:modal.close><flux:button variant="ghost">Cancelar</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="primary">Guardar</flux:button>
             </div>
-        </div>
+        </form>
     </flux:modal>
-
-    <!-- Delete Confirmation Modal -->
-    <flux:modal name="delete-category-modal" :open="$showDeleteModal" wire:model="showDeleteModal">
-        <div class="space-y-6">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-red-100 rounded-lg flex items-center justify-center">
-                    <flux:icon.trash class="h-5 w-5 text-red-600" />
-                </div>
-                <div>
-                    <flux:heading size="lg">Eliminar Categoría</flux:heading>
-                    <flux:subheading>¿Estás seguro de que quieres eliminar esta categoría?</flux:subheading>
-                </div>
-            </div>
-
-            @if($categoryToDelete)
-                <div class="bg-gray-50 rounded-lg p-3">
-                    <flux:text class="font-medium">{{ $categoryToDelete->name }}</flux:text>
-                    @if($categoryToDelete->description)
-                        <flux:text size="sm" class="text-gray-600">
-                            {{ $categoryToDelete->description }}
-                        </flux:text>
-                    @endif
-                    <flux:text size="sm" class="text-gray-600">
-                        Productos asociados: {{ $categoryToDelete->products()->count() }}
-                    </flux:text>
-                </div>
-            @endif
-
-            <flux:text class="text-gray-600">
-                Esta acción eliminará la categoría permanentemente. Solo se pueden eliminar categorías sin productos asociados.
-            </flux:text>
-
-            <div class="flex justify-end gap-3">
-                <flux:button variant="ghost" wire:click="closeDeleteModal">
-                    Cancelar
-                </flux:button>
-                <flux:button variant="danger" wire:click="delete({{ $categoryToDelete->id ?? 0 }})">
-                    Eliminar
-                </flux:button>
-            </div>
-        </div>
-    </flux:modal>
-</div> 
+</div>

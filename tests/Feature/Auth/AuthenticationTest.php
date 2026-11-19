@@ -1,9 +1,10 @@
 <?php
 
 use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Volt\Volt as LivewireVolt;
 
-uses(\Illuminate\Foundation\Testing\RefreshDatabase::class);
+uses(RefreshDatabase::class);
 
 test('login screen can be rendered', function () {
     $response = $this->get('/login');
@@ -11,30 +12,41 @@ test('login screen can be rendered', function () {
     $response->assertStatus(200);
 });
 
-test('users can authenticate using the login screen', function () {
-    $user = User::factory()->create();
+test('administrators log in with their email and go to the dashboard', function () {
+    $admin = crearAdmin();
 
-    $response = LivewireVolt::test('auth.login')
-        ->set('email', $user->email)
+    LivewireVolt::test('auth.login')
+        ->set('login_field', $admin->email)
         ->set('password', 'password')
-        ->call('login');
-
-    $response
+        ->call('login')
         ->assertHasNoErrors()
-        ->assertRedirect(route('dashboard', absolute: false));
+        ->assertDispatched('redirect-now', route('dashboard'));
 
-    $this->assertAuthenticated();
+    $this->assertAuthenticatedAs($admin);
+});
+
+test('employees log in with their cedula and go to the store', function () {
+    $employee = crearIntegrante(cedula: '00112345678');
+
+    LivewireVolt::test('auth.login')
+        ->set('login_field', '001-1234567-8')
+        ->set('password', '12345678')
+        ->call('login')
+        ->assertHasNoErrors()
+        ->assertDispatched('redirect-now', route('public.orders'));
+
+    $this->assertAuthenticatedAs($employee->user);
 });
 
 test('users can not authenticate with invalid password', function () {
     $user = User::factory()->create();
 
     $response = LivewireVolt::test('auth.login')
-        ->set('email', $user->email)
+        ->set('login_field', $user->email)
         ->set('password', 'wrong-password')
         ->call('login');
 
-    $response->assertHasErrors('email');
+    $response->assertHasErrors('login_field');
 
     $this->assertGuest();
 });
