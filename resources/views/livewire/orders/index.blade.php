@@ -21,8 +21,8 @@ new #[Layout('components.layouts.app')] class extends Component {
 
     private const SORTABLE = ['order_number', 'created_at', 'total'];
 
-    #[Url(except: 'board')]
-    public string $view = 'board';
+    #[Url(except: 'list')]
+    public string $view = 'list';
 
     #[Url(except: '')]
     public string $search = '';

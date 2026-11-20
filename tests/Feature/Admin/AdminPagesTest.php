@@ -21,8 +21,8 @@ it('todas las pantallas del admin cargan', function (string $route, array $param
     $this->actingAs($this->admin)->get(route($route, $parameters))->assertSuccessful();
 })->with([
     'dashboard' => ['dashboard'],
-    'pedidos (tablero)' => ['orders.index'],
-    'pedidos (lista)' => ['orders.index', ['view' => 'list']],
+    'pedidos (lista)' => ['orders.index'],
+    'pedidos (tablero)' => ['orders.index', ['view' => 'board']],
     'detalle de pedido' => ['orders.view', ['id' => ':order']],
     'nuevo pedido' => ['orders.create'],
     'productos' => ['products.index'],

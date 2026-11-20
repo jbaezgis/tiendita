@@ -110,7 +110,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     }
 }; ?>
 
-<div class="max-w-4xl">
+<div>
     <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
             <flux:breadcrumbs class="mb-2">

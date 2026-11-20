@@ -130,7 +130,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     }
 }; ?>
 
-<div class="max-w-5xl">
+<div>
     <div class="mb-6">
         <flux:heading size="xl" level="1">Configuración de la tienda</flux:heading>
         <flux:text class="mt-1">La tienda está disponible todo el año. Ciérrala temporalmente solo cuando sea necesario (inventario, cambio de precios, cierre fiscal...).</flux:text>
