@@ -345,7 +345,25 @@ new #[Layout('components.layouts.app')] class extends Component {
                     </flux:table.cell>
 
                     <flux:table.cell>
-                        <flux:switch :checked="$product->is_active" wire:click="toggleActive({{ $product->id }})" aria-label="Visible en la tienda" />
+                        {{-- Botón propio: un flux:switch se registraría en el checkbox.group de selección masiva. --}}
+                        <button
+                            type="button"
+                            role="switch"
+                            aria-checked="{{ $product->is_active ? 'true' : 'false' }}"
+                            aria-label="Visible en la tienda"
+                            wire:click="toggleActive({{ $product->id }})"
+                            @class([
+                                'group relative inline-flex h-5 w-8 min-w-8 cursor-pointer items-center rounded-full outline-offset-2 transition data-loading:pointer-events-none data-loading:opacity-50',
+                                'bg-(--color-accent)' => $product->is_active,
+                                'bg-zinc-800/15 dark:border dark:border-white/20 dark:bg-transparent' => ! $product->is_active,
+                            ])
+                        >
+                            <span @class([
+                                'size-3.5 rounded-full transition',
+                                'translate-x-[0.9375rem] bg-(--color-accent-foreground)' => $product->is_active,
+                                'translate-x-[0.1875rem] bg-white' => ! $product->is_active,
+                            ])></span>
+                        </button>
                     </flux:table.cell>
 
                     <flux:table.cell>

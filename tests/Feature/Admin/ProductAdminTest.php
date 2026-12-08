@@ -130,6 +130,28 @@ it('filtra por existencia baja y aplica acciones masivas', function () {
     expect(Product::where('is_active', true)->count())->toBe(0);
 });
 
+it('el switch de visible cambia solo su producto y refleja su estado', function () {
+    $visible = Product::factory()->create(['product_category_id' => $this->category->id, 'name' => 'Visible']);
+    $oculto = Product::factory()->inactive()->create(['product_category_id' => $this->category->id, 'name' => 'Oculto']);
+
+    $component = Volt::actingAs($this->admin)->test('products.index');
+
+    expect(substr_count($component->html(), 'role="switch"'))->toBe(2)
+        ->and(substr_count($component->html(), 'aria-checked="true"'))->toBe(1)
+        ->and($component->html())->not->toContain('data-flux-switch');
+
+    $component->call('toggleActive', $oculto->id);
+
+    expect($oculto->fresh()->is_active)->toBeTrue()
+        ->and($visible->fresh()->is_active)->toBeTrue()
+        ->and($component->get('selected'))->toBe([]);
+
+    $component->call('toggleActive', $visible->id);
+
+    expect($visible->fresh()->is_active)->toBeFalse()
+        ->and($oculto->fresh()->is_active)->toBeTrue();
+});
+
 it('administra marcas y los campos de ficha de las categorías', function () {
     Volt::actingAs($this->admin)
         ->test('products.brands')
